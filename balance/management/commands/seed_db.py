@@ -178,12 +178,12 @@ class Command(BaseCommand):
         NUM_OUT_TRANSACTIONS = 350000
         NUM_APPROVALS = 200000
 
-        # Get current date in Persian (1405-xx-xx)
-        today = jdatetime.date.today()
-        self.stdout.write(f"Today is (Jalali): {today}")
+        import datetime
+        from django.utils import timezone
+        today = datetime.date.today()
 
         # Date distribution generator to match week, month, 3 months, and year filters
-        def random_jdate():
+        def random_date():
             r = random.random()
             if r < 0.1:
                 # Last 7 days
@@ -198,7 +198,7 @@ class Command(BaseCommand):
                 # Last 365 days
                 days_ago = random.randint(90, 365)
             
-            return today - jdatetime.timedelta(days=days_ago)
+            return today - datetime.timedelta(days=days_ago)
 
         # 1. Clear Existing Test Data (dependency order)
         self.stdout.write("Clearing previous test data...")
@@ -262,8 +262,8 @@ class Command(BaseCommand):
                 material=mat,
                 quantity=qty,
                 bill_of_lading=f"BOL-{random.randint(100000, 999999)}",
-                date=random_jdate(),
-                created_at=jdatetime.datetime.now()
+                date=random_date(),
+                created_at=timezone.now()
             ))
 
             if len(in_txs) >= BATCH_SIZE:
@@ -308,7 +308,7 @@ class Command(BaseCommand):
             contractor = random.choice(contractors)
             contract_num = f"JP-CON-{random.randint(1001, 1050)}"
             contract_subj = random.choice(CONTRACT_SUBJECTS)
-            tx_date = random_jdate()
+            tx_date = random_date()
 
             out_txs.append(WarehouseTransaction(
                 transaction_type='OUT',
@@ -318,7 +318,7 @@ class Command(BaseCommand):
                 contract_number=contract_num,
                 contract_subject=contract_subj,
                 date=tx_date,
-                created_at=jdatetime.datetime.now()
+                created_at=timezone.now()
             ))
 
             # Store for approvals mapping
@@ -336,12 +336,8 @@ class Command(BaseCommand):
             total_out_created += len(out_txs)
         self.stdout.write(self.style.SUCCESS(f"  -> Successfully created {total_out_created} OUT transactions."))
 
-        # 6. Re-calculating Material stocks (current_stock)
-        self.stdout.write("Updating MaterialItem current_stock counts...")
-        for mat in materials:
-            mat.current_stock = material_in_totals[mat.id] - material_out_totals[mat.id]
-        MaterialItem.objects.bulk_update(materials, ['current_stock'], batch_size=BATCH_SIZE)
-        self.stdout.write(self.style.SUCCESS("  -> Stock counts updated!"))
+        # 6. Stock counts are now auto-managed by process_warehouse_transactions via bulk_create
+        self.stdout.write(self.style.SUCCESS("  -> Stock counts auto-updated via bulk_create service!"))
 
         # 7. Creating Technical Office Approvals (bulk, chunk-based, mapped to OUT transactions)
         self.stdout.write(f"Generating {NUM_APPROVALS} Technical Office Approvals...")
@@ -360,7 +356,7 @@ class Command(BaseCommand):
             
             # Approval date must be on or after the exit transaction date
             days_after = random.randint(0, 20)
-            app_date = tx_date + jdatetime.timedelta(days=days_after)
+            app_date = tx_date + datetime.timedelta(days=days_after)
             if app_date > today:
                 app_date = today
 
@@ -371,7 +367,7 @@ class Command(BaseCommand):
                 contract_number=contract_num,
                 contract_subject=contract_subj,
                 approval_date=app_date,
-                created_at=jdatetime.datetime.now()
+                created_at=timezone.now()
             ))
 
             if len(approvals) >= BATCH_SIZE:

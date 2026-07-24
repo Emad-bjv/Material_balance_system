@@ -19,6 +19,8 @@ from openpyxl.styles import (
     Alignment, Border, Font, PatternFill, Side, NamedStyle
 )
 from openpyxl.utils import get_column_letter
+from django.conf import settings
+from django.db import transaction
 from django.db.models import Sum, Min, Max
 
 
@@ -574,41 +576,17 @@ def generate_material_balance_excel(
         ۳. پرتی مجاز         = مقدار کار تاییدشده × (waste_percentage / 100)
         ۴. موازنه            = کل تحویلی - (تاییدشده + پرتی مجاز)
     """
-    # import داخلی برای جلوگیری از مشکلات circular import در Django
-    from .models import WarehouseTransaction, TechnicalOfficeApproval, MaterialItem, Contractor
+    from .models import GlobalMaterialBalance
 
-    # ─── ۱. بارگذاری و جمع‌بندی داده‌های تراکنش خروجی انبار ───────────────────────────
-    issue_qs = WarehouseTransaction.objects.filter(transaction_type='OUT')
+    qs = GlobalMaterialBalance.objects.with_calculated_balances().select_related('contractor', 'material', 'material__work_category')
     if contractor_id:
-        issue_qs = issue_qs.filter(contractor_id=contractor_id)
+        qs = qs.filter(contractor_id=contractor_id)
     if material_id:
-        issue_qs = issue_qs.filter(material_id=material_id)
-
-    # جمع‌بندی مقادیر با دیتابیس (سرعت هزار برابری)
-    issued_aggs = issue_qs.values('contractor_id', 'material_id', 'contract_number', 'contract_subject').annotate(total_qty=Sum('quantity'))
-    issued_map: dict[tuple, Decimal] = {}
-    for agg in issued_aggs:
-        k = (agg['contractor_id'], agg['material_id'], agg['contract_number'] or '', agg['contract_subject'] or '')
-        issued_map[k] = agg['total_qty'] or Decimal('0')
-
-    # ─── ۲. بارگذاری تاییدیه‌های دفتر فنی ─────────────────────────────────
-    approval_qs = TechnicalOfficeApproval.objects.all()
-    if contractor_id:
-        approval_qs = approval_qs.filter(contractor_id=contractor_id)
-    if material_id:
-        approval_qs = approval_qs.filter(material_id=material_id)
-
-    appr_aggs = approval_qs.values('contractor_id', 'material_id', 'contract_number', 'contract_subject').annotate(total_appr=Sum('approved_quantity'))
-    approved_map: dict[tuple, Decimal] = {}
-    for agg in appr_aggs:
-        k = (agg['contractor_id'], agg['material_id'], agg['contract_number'] or '', agg['contract_subject'] or '')
-        approved_map[k] = agg['total_appr'] or Decimal('0')
-
-    # ─── ۳. جمع‌آوری تمام جفت‌های (contractor, material) یکتا ─────────────
-    all_keys = set(issued_map.keys()) | set(approved_map.keys())
-
-    if not all_keys:
-        # اگر هیچ داده‌ای وجود نداشت، یک فایل خالی با پیام برگردان
+        qs = qs.filter(material_id=material_id)
+        
+    qs = qs.order_by('contractor__first_name', 'contractor__last_name', 'material__name', 'contract_number', 'contract_subject')
+    
+    if not qs.exists():
         wb = Workbook()
         ws = wb.active
         ws.title = "بدون داده"
@@ -620,58 +598,46 @@ def generate_material_balance_excel(
         c.alignment = _rtl_alignment(horizontal='center')
         if not is_superuser:
             ws.protection.sheet = True
-            ws.protection.password = "jahanpars2026"
+            ws.protection.password = getattr(settings, 'EXCEL_SHEET_PASSWORD', 'default_password')
         output = io.BytesIO()
         wb.save(output)
         return output.getvalue()
 
-    # بارگذاری آبجکت‌های Contractor و MaterialItem
-    contractor_ids = {k[0] for k in all_keys if k[0] is not None}
-    material_ids   = {k[1] for k in all_keys}
-
-    contractors = {u.id: u for u in Contractor.objects.filter(id__in=contractor_ids)}
-    materials   = {m.id: m for m in MaterialItem.objects.select_related('work_category').filter(id__in=material_ids)}
-
     # ─── ۴. گروه‌بندی ردیف‌ها بر اساس پیمانکار ─────────────────────────────
     # ساختار: {contractor_id: [row_dict, ...]}
-    contractor_rows: dict[int, list] = {c_id: [] for c_id in contractor_ids}
-
-    for (c_id, m_id, contract_num, contract_subj) in sorted(all_keys, key=lambda k: (k[0] or 0, k[1], k[2], k[3])):
-        material = materials.get(m_id)
-        if not material:
-            continue
-
-        total_issued  = issued_map.get((c_id, m_id, contract_num, contract_subj), Decimal('0'))
-        
-        # بررسی اینکه آیا اصلا تاییدیه‌ای برای این قرارداد و متریال وجود دارد یا خیر
-        if (c_id, m_id, contract_num, contract_subj) not in approved_map:
-            approved_work = Decimal('0')
-            allowed_waste = Decimal('0')
+    contractor_rows: dict[int, list] = {}
+    for obj in qs:
+        c_id = obj.contractor_id
+        if c_id not in contractor_rows:
+            contractor_rows[c_id] = []
+            
+        # obj has calculated_allowed_waste and calculated_balance
+        if obj.balance is None:
+            # Not approved
             balance = "در دست بررسی برای تایید دفتر فنی"
+            allowed_waste = 0
         else:
-            approved_work = approved_map[(c_id, m_id, contract_num, contract_subj)]
-            waste_pct     = material.waste_percentage / Decimal('100')
-            allowed_waste = (approved_work * waste_pct).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-            balance       = (total_issued - (approved_work + allowed_waste)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            balance = obj.calculated_balance
+            allowed_waste = obj.calculated_allowed_waste
 
         row = {
-            'contract_number': contract_num or "—",
-            'contract_subject': contract_subj or "—",
-            'work_category':  material.work_category.name if material.work_category else "—",
-            'material_name':  material.name,
-            'size':           material.size or "—",
-            'mat_type':       material.material_type or "—",
-            'thickness':      material.thickness or "—",
-            'unit':           material.get_unit_display(),
-            'total_issued':   total_issued,
-            'approved_work':  approved_work,
-            'waste_pct':      float(material.waste_percentage),
+            'contract_number': obj.contract_number or "—",
+            'contract_subject': obj.contract_subject or "—",
+            'work_category':  obj.material.work_category.name if obj.material.work_category else "—",
+            'material_name':  obj.material.name,
+            'size':           obj.material.size or "—",
+            'mat_type':       obj.material.material_type or "—",
+            'thickness':      obj.material.thickness or "—",
+            'unit':           obj.material.get_unit_display(),
+            'total_issued':   obj.total_issued,
+            'approved_work':  obj.approved_work,
+            'waste_pct':      float(obj.material.waste_percentage),
             'allowed_waste':  allowed_waste,
             'balance':        balance,
-            'balance_label':  _balance_label(balance),
+            'balance_label':  obj.balance_label,
+            'contractor_full_name': obj.contractor.get_full_name()
         }
-        if c_id in contractor_rows:
-            contractor_rows[c_id].append(row)
+        contractor_rows[c_id].append(row)
 
     # ─── ۵. ساخت فایل اکسل - یک شیت به ازای هر پیمانکار ───────────────────
     wb = Workbook()
@@ -691,7 +657,7 @@ def generate_material_balance_excel(
         
         if not is_superuser:
             ws.protection.sheet = True
-            ws.protection.password = "jahanpars2026"
+            ws.protection.password = getattr(settings, 'EXCEL_SHEET_PASSWORD', 'default_password')
 
     output = io.BytesIO()
     wb.save(output)
@@ -718,13 +684,11 @@ def get_global_material_balance_rows_data(
     # 1. Base Queryset with select_related for performance
     qs = GlobalMaterialBalance.objects.select_related('contractor', 'material', 'material__work_category').all()
 
-    # 2. Apply Filters (contractor, material, category, status, search)
     if contractor:
-        parts = contractor.split()
-        if len(parts) >= 2:
-            qs = qs.filter(contractor__first_name__icontains=parts[0], contractor__last_name__icontains=parts[1])
+        if str(contractor).isdigit():
+            qs = qs.filter(contractor_id=int(contractor))
         else:
-            qs = qs.filter(Q(contractor__first_name__icontains=contractor) | Q(contractor__last_name__icontains=contractor))
+            qs = qs.filter(contractor__national_id=contractor)
 
     if material:
         qs = qs.filter(material__name__icontains=material)
@@ -912,18 +876,16 @@ def update_global_balance_for_key(contractor_id, material_id, contract_number, c
 
     if not is_approved:
         approved_work = Decimal('0')
-        allowed_waste = Decimal('0')
         balance = None
         balance_label = "در دست بررسی ⏳"
     else:
         approved_work = approval_qs.aggregate(total=Sum('approved_quantity'))['total'] or Decimal('0')
-        waste_pct = material.waste_percentage / Decimal('100')
-        allowed_waste = (approved_work * waste_pct).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-        balance = (total_issued - (approved_work + allowed_waste)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-        balance_label = _balance_label(balance)
+        # Allowed waste and balance will be computed by update_balance() if balance is not None
+        balance = Decimal('0') # temporary, so update_balance doesn't ignore it
+        balance_label = ""
 
     # به‌روزرسانی یا ایجاد در جدول پیش‌محاسبه
-    GlobalMaterialBalance.objects.update_or_create(
+    obj, _ = GlobalMaterialBalance.objects.update_or_create(
         contractor_id=contractor_id,
         material_id=material_id,
         contract_number=contract_number,
@@ -931,11 +893,14 @@ def update_global_balance_for_key(contractor_id, material_id, contract_number, c
         defaults={
             'total_issued': total_issued,
             'approved_work': approved_work,
-            'allowed_waste': allowed_waste,
+            'allowed_waste': Decimal('0'),
             'balance': balance,
             'balance_label': balance_label
         }
     )
+    
+    if is_approved:
+        obj.update_balance()
 
 
 def recalculate_all_balances_for_material(material_id):
@@ -943,33 +908,10 @@ def recalculate_all_balances_for_material(material_id):
     به‌روزرسانی موازنه تمام کلیدهای مربوط به یک متریال خاص (زمانی که درصد پرتی کالا تغییر کند)
     با استفاده از bulk_update برای بهینه‌سازی.
     """
-    from .models import GlobalMaterialBalance, MaterialItem
-    from decimal import Decimal, ROUND_HALF_UP
+    from .models import GlobalMaterialBalance
 
-    try:
-        material = MaterialItem.objects.get(pk=material_id)
-        waste_pct = material.waste_percentage / Decimal('100')
-    except MaterialItem.DoesNotExist:
-        return
-
-    balances = GlobalMaterialBalance.objects.filter(material_id=material_id)
-    to_update = []
-
-    for b in balances:
-        allowed_waste = (b.approved_work * waste_pct).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-        balance_val = (b.total_issued - (b.approved_work + allowed_waste)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-        
-        b.allowed_waste = allowed_waste
-        b.balance = balance_val
-        b.balance_label = _balance_label(balance_val)
-        to_update.append(b)
-
-    if to_update:
-        GlobalMaterialBalance.objects.bulk_update(
-            to_update,
-            ['allowed_waste', 'balance', 'balance_label'],
-            batch_size=1000
-        )
+    # Only update approved records (where balance is not null)
+    GlobalMaterialBalance.objects.filter(material_id=material_id, balance__isnull=False).update_balances()
 
 
 def rebuild_all_global_balances():
@@ -1005,15 +947,12 @@ def rebuild_all_global_balances():
 
         if (c_id, m_id, contract_num, contract_subj) not in approved_map:
             approved_work = Decimal('0')
-            allowed_waste = Decimal('0')
             balance = None
             balance_label = "در دست بررسی ⏳"
         else:
             approved_work = approved_map[(c_id, m_id, contract_num, contract_subj)]
-            waste_pct = materials_waste.get(m_id, Decimal('0')) / Decimal('100')
-            allowed_waste = (approved_work * waste_pct).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-            balance = (total_issued - (approved_work + allowed_waste)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-            balance_label = _balance_label(balance)
+            balance = Decimal('0') # temporary, updated by update_balances()
+            balance_label = ""
 
         precomputed_instances.append(GlobalMaterialBalance(
             contractor_id=c_id,
@@ -1022,7 +961,7 @@ def rebuild_all_global_balances():
             contract_subject=contract_subj,
             total_issued=total_issued,
             approved_work=approved_work,
-            allowed_waste=allowed_waste,
+            allowed_waste=Decimal('0'),
             balance=balance,
             balance_label=balance_label
         ))
@@ -1030,6 +969,8 @@ def rebuild_all_global_balances():
     with transaction.atomic():
         GlobalMaterialBalance.objects.all().delete()
         GlobalMaterialBalance.objects.bulk_create(precomputed_instances, batch_size=5000)
+        # Apply the centralized balance formulas to all approved records
+        GlobalMaterialBalance.objects.filter(balance__isnull=False).update_balances()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1273,10 +1214,13 @@ def get_contractors_balance_summary() -> list[dict]:
             # اگر تاییدیه‌ای وجود ندارد، در دست بررسی است و در مجموع بالانس تاثیر نمی‌دهد
             contractor_under_review[c_id] += 1
         else:
+            from .models import GlobalMaterialBalance
             approved_work = approved_map[(c_id, m_id, c_num, c_subj)]
-            waste_pct     = material.waste_percentage / Decimal('100')
-            allowed_waste = (approved_work * waste_pct).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-            balance       = (total_issued - (approved_work + allowed_waste)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            allowed_waste, balance = GlobalMaterialBalance.objects.calculate_balance_components(
+                total_issued=total_issued,
+                approved_work=approved_work,
+                waste_percentage=material.waste_percentage
+            )
             
             unit = material.unit
             if unit not in contractor_balances[c_id]:
@@ -1368,7 +1312,7 @@ def generate_warehouse_inventory_excel(is_superuser: bool = False) -> bytes:
 
     if not is_superuser:
         ws.protection.sheet = True
-        ws.protection.password = "jahanpars2026"
+        ws.protection.password = getattr(settings, 'EXCEL_SHEET_PASSWORD', 'default_password')
 
     output = io.BytesIO()
     wb.save(output)
@@ -1440,7 +1384,7 @@ def generate_contractors_list_excel(is_superuser: bool = False) -> bytes:
 
     if not is_superuser:
         ws.protection.sheet = True
-        ws.protection.password = "jahanpars2026"
+        ws.protection.password = getattr(settings, 'EXCEL_SHEET_PASSWORD', 'default_password')
 
     output = io.BytesIO()
     wb.save(output)
@@ -1522,7 +1466,7 @@ def generate_approvals_list_excel(is_superuser: bool = False) -> bytes:
 
     if not is_superuser:
         ws.protection.sheet = True
-        ws.protection.password = "jahanpars2026"
+        ws.protection.password = getattr(settings, 'EXCEL_SHEET_PASSWORD', 'default_password')
 
     output = io.BytesIO()
     wb.save(output)
@@ -1540,3 +1484,698 @@ def get_approvals_excel_response(is_superuser: bool = False):
     )
     response['Content-Disposition'] = f'attachment; filename="{filename}"'
     return response
+
+
+def get_dashboard_charts_data(period='month', from_date_str=None, to_date_str=None, contractor_id=None, material_id=None, unit_filter=None):
+    """
+    سرویس جمع آوری اطلاعات داشبورد چارت‌ها
+    """
+    from .models import WarehouseTransaction, TechnicalOfficeApproval, GlobalMaterialBalance, MaterialItem
+    import jdatetime
+    from datetime import timedelta
+    from django.db.models import Q, F, Value, DecimalField, Case, When, Sum, Count
+    from collections import defaultdict
+    from django.core.cache import cache
+
+    cache_key = f"dashboard_charts_{period}_{from_date_str}_{to_date_str}_{contractor_id}_{material_id}_{unit_filter}"
+    cached_data = cache.get(cache_key)
+    if cached_data:
+        return cached_data
+
+    # Calculate date range
+    from .utils import parse_date_query_param
+    import datetime
+
+    today = datetime.date.today()
+    if period == 'week':
+        start_date = today - timedelta(days=7)
+    elif period == 'month':
+        start_date = today - timedelta(days=30)
+    elif period == '3months':
+        start_date = today - timedelta(days=90)
+    elif period == 'year':
+        start_date = today - timedelta(days=365)
+    elif period == 'custom' and from_date_str and to_date_str:
+        parsed_from = parse_date_query_param(from_date_str)
+        parsed_to = parse_date_query_param(to_date_str)
+        if parsed_from and parsed_to:
+            start_date = parsed_from
+            today = parsed_to
+        else:
+            start_date = today - timedelta(days=30)
+    else:
+        start_date = today - timedelta(days=30)
+
+    end_date = today
+
+    # Base querysets with filters
+    tx_qs = WarehouseTransaction.objects.filter(date__gte=start_date, date__lte=end_date)
+    approval_qs = TechnicalOfficeApproval.objects.filter(
+        approval_date__gte=start_date, approval_date__lte=end_date
+    )
+
+    if contractor_id:
+        tx_qs = tx_qs.filter(contractor_id=contractor_id)
+        approval_qs = approval_qs.filter(contractor_id=contractor_id)
+    if material_id:
+        tx_qs = tx_qs.filter(material_id=material_id)
+        approval_qs = approval_qs.filter(material_id=material_id)
+    if unit_filter:
+        tx_qs = tx_qs.filter(material__unit=unit_filter)
+        approval_qs = approval_qs.filter(material__unit=unit_filter)
+
+    # 1. Time Trends
+    inbound_by_date = defaultdict(float)
+    outbound_by_date = defaultdict(float)
+    approved_by_date = defaultdict(float)
+
+    tx_trends = tx_qs.values('date').annotate(
+        inbound_total=Sum(Case(When(transaction_type='IN', then=F('quantity')), default=0, output_field=DecimalField())),
+        outbound_total=Sum(Case(When(transaction_type='OUT', then=F('quantity')), default=0, output_field=DecimalField()))
+    )
+    for row in tx_trends:
+        date_str = str(row['date'])
+        inbound_by_date[date_str] = float(row['inbound_total'] or 0)
+        outbound_by_date[date_str] = float(row['outbound_total'] or 0)
+
+    for ap in approval_qs.values('approval_date').annotate(total=Sum('approved_quantity')):
+        date_str = str(ap['approval_date'])
+        approved_by_date[date_str] += float(ap['total'])
+
+    # Merge all dates and sort
+    all_dates = sorted(set(
+        list(inbound_by_date.keys()) +
+        list(outbound_by_date.keys()) +
+        list(approved_by_date.keys())
+    ))
+
+    time_trends = {
+        'labels': all_dates,
+        'inbound': [round(inbound_by_date.get(d, 0), 2) for d in all_dates],
+        'outbound': [round(outbound_by_date.get(d, 0), 2) for d in all_dates],
+        'approved': [round(approved_by_date.get(d, 0), 2) for d in all_dates],
+    }
+
+    # 2. Contractor Performance (filtered by period)
+    contractor_perf_qs = WarehouseTransaction.objects.filter(
+        transaction_type='OUT',
+        date__gte=start_date,
+        date__lte=end_date
+    )
+    contractor_appr_qs = TechnicalOfficeApproval.objects.filter(
+        approval_date__gte=start_date,
+        approval_date__lte=end_date
+    )
+
+    if unit_filter:
+        contractor_perf_qs = contractor_perf_qs.filter(material__unit=unit_filter)
+        contractor_appr_qs = contractor_appr_qs.filter(material__unit=unit_filter)
+    if material_id:
+        contractor_perf_qs = contractor_perf_qs.filter(material_id=material_id)
+        contractor_appr_qs = contractor_appr_qs.filter(material_id=material_id)
+
+    out_data = {}
+    for row in contractor_perf_qs.values(
+        'contractor_id',
+        'contractor__first_name',
+        'contractor__last_name'
+    ).annotate(total=Sum('quantity')):
+        cid = row['contractor_id']
+        out_data[cid] = {
+            'name': f"{row['contractor__first_name']} {row['contractor__last_name']}",
+            'outbound': float(row['total']),
+            'approved': 0.0,
+        }
+
+    for row in contractor_appr_qs.values(
+        'contractor_id',
+        'contractor__first_name',
+        'contractor__last_name'
+    ).annotate(total=Sum('approved_quantity')):
+        cid = row['contractor_id']
+        if cid in out_data:
+            out_data[cid]['approved'] = float(row['total'])
+        else:
+            out_data[cid] = {
+                'name': f"{row['contractor__first_name']} {row['contractor__last_name']}",
+                'outbound': 0.0,
+                'approved': float(row['total']),
+            }
+
+    contractor_performance = []
+    for cid, vals in out_data.items():
+        vals['balance'] = round(vals['outbound'] - vals['approved'], 2)
+        contractor_performance.append(vals)
+    contractor_performance.sort(key=lambda x: x['outbound'], reverse=True)
+
+    # 3. Material Distribution (filtered by period)
+    mat_dist_qs = WarehouseTransaction.objects.filter(
+        transaction_type='OUT',
+        date__gte=start_date,
+        date__lte=end_date
+    )
+    if unit_filter:
+        mat_dist_qs = mat_dist_qs.filter(material__unit=unit_filter)
+    if contractor_id:
+        mat_dist_qs = mat_dist_qs.filter(contractor_id=contractor_id)
+
+    material_distribution = []
+    for row in mat_dist_qs.values(
+        'material__name', 'material__unit'
+    ).annotate(total=Sum('quantity')).order_by('-total'):
+        material_distribution.append({
+            'name': row['material__name'],
+            'value': float(row['total']),
+            'unit': row['material__unit'],
+        })
+
+    # 4. Balance Status
+    balance_qs = GlobalMaterialBalance.objects.all()
+    if contractor_id:
+        balance_qs = balance_qs.filter(contractor_id=contractor_id)
+    if material_id:
+        balance_qs = balance_qs.filter(material_id=material_id)
+    if unit_filter:
+        balance_qs = balance_qs.filter(material__unit=unit_filter)
+
+    counts = balance_qs.aggregate(
+        debtor=Count(Case(When(balance_label__in=['بدهکار', 'مازاد دریافت'], then=Value(1)))),
+        creditor=Count(Case(When(balance_label__in=['بستانکار', 'کسری'], then=Value(1)))),
+        cleared=Count(Case(When(balance_label='تسویه', then=Value(1)))),
+        under_review=Count(Case(When(balance_label__in=['در حال بررسی', 'بدون تاییدیه'], then=Value(1)))),
+    )
+
+    balance_details = []
+    for row in balance_qs.values(
+        'contractor__first_name', 'contractor__last_name',
+        'material__name', 'balance', 'balance_label'
+    )[:50]:
+        balance_details.append({
+            'contractor': f"{row['contractor__first_name']} {row['contractor__last_name']}",
+            'material': row['material__name'],
+            'balance': float(row['balance'] or 0),
+            'label': row['balance_label'],
+        })
+
+    balance_status = {
+        'debtor': counts['debtor'],
+        'creditor': counts['creditor'],
+        'cleared': counts['cleared'],
+        'under_review': counts['under_review'],
+        'details': balance_details,
+    }
+
+    # 5. Inventory Status
+    inv_qs = MaterialItem.objects.all()
+    if unit_filter:
+        inv_qs = inv_qs.filter(unit=unit_filter)
+    if material_id:
+        inv_qs = inv_qs.filter(id=material_id)
+
+    inventory_status = []
+    for mat in inv_qs.filter(current_stock__gt=0).order_by('-current_stock')[:30]:
+        inventory_status.append({
+            'id': mat.id,
+            'name': str(mat),
+            'current_stock': float(mat.current_stock),
+            'threshold': float(mat.low_stock_threshold),
+            'unit': mat.unit,
+            'is_critical': mat.low_stock_threshold > 0 and mat.current_stock <= mat.low_stock_threshold,
+        })
+
+    critical_ids = [item['id'] for item in inventory_status]
+    for mat in inv_qs.filter(
+        low_stock_threshold__gt=0,
+        current_stock__lte=F('low_stock_threshold')
+    ).exclude(id__in=critical_ids)[:10]:
+        inventory_status.append({
+            'id': mat.id,
+            'name': str(mat),
+            'current_stock': float(mat.current_stock),
+            'threshold': float(mat.low_stock_threshold),
+            'unit': mat.unit,
+            'is_critical': True,
+        })
+
+    return {
+        'time_trends': time_trends,
+        'contractor_performance': contractor_performance,
+        'material_distribution': material_distribution,
+        'balance_status': balance_status,
+        'inventory_status': inventory_status,
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Warehouse Stock Service Layer (Atomic, Race-Condition Safe)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def process_warehouse_transactions(transactions, is_update=False):
+    """
+    Atomically update MaterialItem.current_stock for a list of WarehouseTransaction instances.
+    
+    Uses select_for_update() to acquire row-level locks on MaterialItem rows,
+    preventing race conditions during concurrent bulk inserts.
+    
+    Args:
+        transactions: list of WarehouseTransaction instances (unsaved or being updated).
+        is_update: if True, computes diff from old quantity (for single-record updates only).
+    
+    Raises:
+        ValidationError: if an OUT transaction exceeds available stock.
+    """
+    from .models import MaterialItem, WarehouseTransaction as WTModel
+    from django.core.exceptions import ValidationError
+    from collections import defaultdict
+    from decimal import Decimal
+
+    if not transactions:
+        return
+
+    with transaction.atomic():
+        # Gather unique material IDs
+        material_ids = list({txn.material_id for txn in transactions})
+
+        # Lock all affected MaterialItem rows in a consistent order to prevent deadlocks
+        locked_materials = {
+            mat.pk: mat
+            for mat in MaterialItem.objects.select_for_update().filter(pk__in=material_ids).order_by('pk')
+        }
+
+        # For updates, fetch old quantities
+        old_quantities = {}
+        if is_update:
+            update_pks = [txn.pk for txn in transactions if txn.pk]
+            if update_pks:
+                old_quantities = dict(
+                    WTModel.objects.filter(pk__in=update_pks).values_list('pk', 'quantity')
+                )
+
+        # Accumulate deltas per material
+        stock_deltas = defaultdict(Decimal)
+        for txn in transactions:
+            mat = locked_materials.get(txn.material_id)
+            if mat is None:
+                raise ValidationError({'material': f'متریال با شناسه {txn.material_id} یافت نشد.'})
+
+            if is_update and txn.pk:
+                old_qty = old_quantities.get(txn.pk, Decimal('0'))
+                diff = txn.quantity - old_qty
+            else:
+                diff = txn.quantity
+
+            if txn.transaction_type == 'IN':
+                stock_deltas[txn.material_id] += diff
+            elif txn.transaction_type == 'OUT':
+                stock_deltas[txn.material_id] -= diff
+
+        # Validate stock won't go negative, then apply
+        for mat_id, delta in stock_deltas.items():
+            mat = locked_materials[mat_id]
+            new_stock = mat.current_stock + delta
+            if new_stock < 0:
+                raise ValidationError({
+                    'quantity': f'موجودی کافی نیست! موجودی فعلی انبار {mat.name}: {mat.current_stock}'
+                })
+            mat.current_stock = new_stock
+            mat.save(update_fields=['current_stock'])
+
+
+def revert_warehouse_transaction_stock(transactions):
+    """
+    Atomically revert stock changes for deleted WarehouseTransaction instances.
+    
+    Args:
+        transactions: list of WarehouseTransaction instances being deleted.
+    """
+    from .models import MaterialItem
+    from collections import defaultdict
+    from decimal import Decimal
+
+    if not transactions:
+        return
+
+    with transaction.atomic():
+        material_ids = list({txn.material_id for txn in transactions})
+        locked_materials = {
+            mat.pk: mat
+            for mat in MaterialItem.objects.select_for_update().filter(pk__in=material_ids).order_by('pk')
+        }
+
+        stock_deltas = defaultdict(Decimal)
+        for txn in transactions:
+            if txn.transaction_type == 'IN':
+                stock_deltas[txn.material_id] -= txn.quantity
+            elif txn.transaction_type == 'OUT':
+                stock_deltas[txn.material_id] += txn.quantity
+
+        for mat_id, delta in stock_deltas.items():
+            mat = locked_materials[mat_id]
+            mat.current_stock += delta
+            mat.save(update_fields=['current_stock'])
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Service Layer Functions for Views & Reports
+# ─────────────────────────────────────────────────────────────────────────────
+
+def get_contractor_queryset(search=None):
+    from .models import Contractor
+    from django.db.models import Count, Q
+
+    qs = Contractor.objects.annotate(
+        transaction_count=Count('warehousetransaction')
+    ).order_by('first_name', 'last_name')
+
+    if search:
+        qs = qs.filter(
+            Q(first_name__icontains=search) |
+            Q(last_name__icontains=search)
+        )
+    return qs
+
+
+def get_work_category_queryset(search=None):
+    from .models import WorkCategory
+    from django.db.models import Count
+
+    qs = WorkCategory.objects.annotate(
+        materials_count=Count('materials')
+    ).prefetch_related('materials').order_by('name')
+
+    if search:
+        qs = qs.filter(name__icontains=search)
+    return qs
+
+
+def get_technical_approval_summary_data():
+    from .models import TechnicalOfficeApproval
+    from django.db.models import Sum, Count
+
+    data = (
+        TechnicalOfficeApproval.objects
+        .values('contractor__first_name', 'contractor__last_name', 'material__name', 'material__unit')
+        .annotate(
+            total_approved=Sum('approved_quantity'),
+            records_count=Count('id'),
+        )
+        .order_by('contractor__first_name', 'contractor__last_name', 'material__name')
+    )
+    return list(data)
+
+
+def get_dashboard_summary_data():
+    from django.core.cache import cache
+    from django.db.models import Case, When, Sum, F, DecimalField
+    from .models import WarehouseTransaction, TechnicalOfficeApproval
+
+    cached_data = cache.get('dashboard_summary_data')
+    if cached_data:
+        return cached_data
+
+    tx_summary = WarehouseTransaction.objects.values('material__unit').annotate(
+        total_in=Sum(Case(When(transaction_type='IN', then=F('quantity')), default=0, output_field=DecimalField())),
+        total_out=Sum(Case(When(transaction_type='OUT', then=F('quantity')), default=0, output_field=DecimalField()))
+    )
+    total_in = {item['material__unit']: float(item['total_in']) for item in tx_summary if item['total_in']}
+    total_out = {item['material__unit']: float(item['total_out']) for item in tx_summary if item['total_out']}
+
+    total_approved_qs = TechnicalOfficeApproval.objects \
+        .values('material__unit') \
+        .annotate(total=Sum('approved_quantity'))
+    total_approved = {item['material__unit']: float(item['total']) for item in total_approved_qs}
+
+    summary = get_contractors_balance_summary()
+    data = {
+        'total_in': total_in,
+        'total_out': total_out,
+        'total_approved': total_approved,
+        'contractors': summary
+    }
+    cache.set('dashboard_summary_data', data, timeout=None)
+    return data
+
+
+def get_live_material_inventory_data(material_id):
+    from django.db.models import Sum
+    from .models import WarehouseTransaction
+
+    qs = WarehouseTransaction.objects.filter(material_id=material_id)
+    total_in = qs.filter(transaction_type='IN').aggregate(t=Sum('quantity'))['t'] or 0
+    total_out = qs.filter(transaction_type='OUT').aggregate(t=Sum('quantity'))['t'] or 0
+    current_stock = total_in - total_out
+    return {
+        'total_in': total_in,
+        'total_out': total_out,
+        'current_stock': current_stock
+    }
+
+
+def get_global_material_inventory_queryset():
+    from django.db.models import Sum, Q, Value, DecimalField
+    from django.db.models.functions import Coalesce
+    from .models import MaterialItem
+
+    return MaterialItem.objects.select_related('work_category').annotate(
+        total_in=Coalesce(
+            Sum('transactions__quantity', filter=Q(transactions__transaction_type='IN')),
+            Value(0, output_field=DecimalField())
+        ),
+        total_out=Coalesce(
+            Sum('transactions__quantity', filter=Q(transactions__transaction_type='OUT')),
+            Value(0, output_field=DecimalField())
+        )
+    ).order_by('name')
+
+
+def get_inbound_summary_queryset(search_query=None):
+    from django.db.models import Sum, Q, DecimalField, Value
+    from django.db.models.functions import Coalesce
+    from .models import MaterialItem
+
+    qs = MaterialItem.objects.values('name', 'unit').annotate(
+        total_in=Coalesce(
+            Sum('transactions__quantity', filter=Q(transactions__transaction_type='IN')),
+            Value(0, output_field=DecimalField())
+        )
+    ).filter(total_in__gt=0)
+    
+    if search_query:
+        qs = qs.filter(name__icontains=search_query)
+        
+    return qs.order_by('-total_in')
+
+
+def get_inbound_details_queryset(name, unit):
+    from django.db.models import Sum, Q, DecimalField, Value, F
+    from django.db.models.functions import Coalesce
+    from .models import MaterialItem
+
+    return MaterialItem.objects.filter(name=name, unit=unit).annotate(
+        total_in=Coalesce(
+            Sum('transactions__quantity', filter=Q(transactions__transaction_type='IN')),
+            Value(0, output_field=DecimalField())
+        ),
+        total_out=Coalesce(
+            Sum('transactions__quantity', filter=Q(transactions__transaction_type='OUT')),
+            Value(0, output_field=DecimalField())
+        )
+    ).filter(total_in__gt=0).order_by('id')
+
+
+def get_live_contractor_material_received_data(material_id, contractor_id):
+    from django.db.models import Sum
+    from .models import WarehouseTransaction
+
+    total_received = WarehouseTransaction.objects.filter(
+        transaction_type='OUT',
+        material_id=material_id,
+        contractor_id=contractor_id
+    ).aggregate(t=Sum('quantity'))['t'] or 0
+    return {
+        'total_received': total_received
+    }
+
+
+def get_system_notifications_data():
+    from django.db.models import Sum, Q, Value, DecimalField
+    from django.db.models.functions import Coalesce
+    from .models import MaterialItem
+
+    notifications = []
+    materials = MaterialItem.objects.select_related('work_category').annotate(
+        total_in=Coalesce(
+            Sum('transactions__quantity', filter=Q(transactions__transaction_type='IN')),
+            Value(0, output_field=DecimalField())
+        ),
+        total_out=Coalesce(
+            Sum('transactions__quantity', filter=Q(transactions__transaction_type='OUT')),
+            Value(0, output_field=DecimalField())
+        )
+    )
+
+    for mat in materials:
+        current_stock = mat.total_in - mat.total_out
+        if mat.total_in > 0:
+            percentage_left = (current_stock / mat.total_in) * 100
+            if percentage_left < 10 or current_stock <= 0:
+                specs_list = [mat.size, mat.thickness, mat.material_type]
+                specs_str = " / ".join(filter(None, specs_list))
+                full_name = f"{mat.name} ({specs_str})" if specs_str else mat.name
+                
+                severity = 'critical' if current_stock <= 0 else 'warning'
+                title = f'موجودی رو به اتمام: {mat.name}'
+                
+                if current_stock <= 0:
+                    message = f'موجودی این کالا به اتمام رسیده است. ({full_name})'
+                else:
+                    message = f'تنها {percentage_left:.1f}٪ از این کالا در انبار باقی مانده است. ({full_name} — موجودی: {current_stock} از کل: {mat.total_in})'
+                
+                notifications.append({
+                    'type': 'LOW_STOCK',
+                    'severity': severity,
+                    'title': title,
+                    'message': message,
+                    'material_id': mat.id,
+                    'material_name': mat.name,
+                    'current_stock': float(current_stock),
+                    'total_in': float(mat.total_in),
+                    'percentage_left': float(percentage_left),
+                })
+
+    return {
+        'count': len(notifications),
+        'notifications': notifications,
+    }
+
+
+def get_contractor_outbound_summary_data():
+    from django.db.models import Sum
+    from .models import WarehouseTransaction
+
+    qs = WarehouseTransaction.objects.filter(transaction_type='OUT') \
+        .values(
+            'contractor_id',
+            'contractor__first_name',
+            'contractor__last_name',
+            'material__name',
+            'material__size',
+            'material__material_type',
+            'material__thickness',
+            'material__unit',
+        ) \
+        .annotate(total_qty=Sum('quantity')) \
+        .order_by('contractor__first_name', 'contractor__last_name', 'material__name')
+
+    data = []
+    for item in qs:
+        first_name = item['contractor__first_name'] or ''
+        last_name = item['contractor__last_name'] or ''
+        full_name = f"{first_name} {last_name}".strip() or "پیمانکار ناشناس"
+        
+        data.append({
+            'contractor_id': item['contractor_id'],
+            'contractor_name': full_name,
+            'material_name': item['material__name'],
+            'size': item['material__size'] or '',
+            'material_type': item['material__material_type'] or '',
+            'thickness': item['material__thickness'] or '',
+            'unit': item['material__unit'] or '',
+            'total_qty': float(item['total_qty'] or 0),
+        })
+
+    return data
+
+
+def get_technical_approval_summary_details_data():
+    from django.db.models import Sum
+    from .models import WarehouseTransaction, TechnicalOfficeApproval
+
+    delivered_qs = WarehouseTransaction.objects.filter(transaction_type='OUT') \
+        .values(
+            'contractor_id',
+            'contractor__first_name',
+            'contractor__last_name',
+            'material__id',
+            'material__name',
+            'material__size',
+            'material__material_type',
+            'material__thickness',
+            'material__unit',
+            'material__waste_percentage',
+        ) \
+        .annotate(total_delivered=Sum('quantity'))
+
+    approved_qs = TechnicalOfficeApproval.objects.all() \
+        .values(
+            'contractor_id',
+            'contractor__first_name',
+            'contractor__last_name',
+            'material__id',
+            'material__name',
+            'material__size',
+            'material__material_type',
+            'material__thickness',
+            'material__unit',
+            'material__waste_percentage',
+        ) \
+        .annotate(total_approved=Sum('approved_quantity'))
+
+    merged = {}
+
+    for item in delivered_qs:
+        c_id = item['contractor_id']
+        m_id = item['material__id']
+        if not c_id or not m_id:
+            continue
+        first_name = item['contractor__first_name'] or ''
+        last_name = item['contractor__last_name'] or ''
+        full_name = f"{first_name} {last_name}".strip() or "پیمانکار ناشناس"
+        
+        key = (c_id, m_id, item['material__size'] or '', item['material__material_type'] or '', item['material__thickness'] or '', item['material__unit'] or '')
+        merged[key] = {
+            'contractor_id': c_id,
+            'contractor_name': full_name,
+            'material_id': m_id,
+            'material_name': item['material__name'],
+            'size': item['material__size'] or '',
+            'material_type': item['material__material_type'] or '',
+            'thickness': item['material__thickness'] or '',
+            'unit': item['material__unit'] or '',
+            'waste_percentage': float(item['material__waste_percentage'] or 0),
+            'total_delivered': float(item['total_delivered'] or 0),
+            'total_approved': 0.0,
+        }
+
+    for item in approved_qs:
+        c_id = item['contractor_id']
+        m_id = item['material__id']
+        if not c_id or not m_id:
+            continue
+        first_name = item['contractor__first_name'] or ''
+        last_name = item['contractor__last_name'] or ''
+        full_name = f"{first_name} {last_name}".strip() or "پیمانکار ناشناس"
+
+        key = (c_id, m_id, item['material__size'] or '', item['material__material_type'] or '', item['material__thickness'] or '', item['material__unit'] or '')
+        
+        if key in merged:
+            merged[key]['total_approved'] = float(item['total_approved'] or 0)
+        else:
+            merged[key] = {
+                'contractor_id': c_id,
+                'contractor_name': full_name,
+                'material_id': m_id,
+                'material_name': item['material__name'],
+                'size': item['material__size'] or '',
+                'material_type': item['material__material_type'] or '',
+                'thickness': item['material__thickness'] or '',
+                'unit': item['material__unit'] or '',
+                'waste_percentage': float(item['material__waste_percentage'] or 0),
+                'total_delivered': 0.0,
+                'total_approved': float(item['total_approved'] or 0),
+            }
+
+    result = list(merged.values())
+    result.sort(key=lambda x: (x['contractor_name'], x['material_name']))
+    return result
+

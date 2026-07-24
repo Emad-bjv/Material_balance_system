@@ -6,6 +6,15 @@ from .services import update_global_balance_for_key, recalculate_all_balances_fo
 
 def invalidate_dashboard_cache():
     cache.delete('dashboard_summary_data')
+    try:
+        cache.delete_pattern('dashboard_charts_*')
+    except (AttributeError, NotImplementedError):
+        pass
+    try:
+        version = cache.get('dashboard_charts_version', 1)
+        cache.set('dashboard_charts_version', version + 1)
+    except Exception:
+        pass
 
 
 @receiver(pre_save, sender=WarehouseTransaction)
@@ -144,8 +153,13 @@ def store_old_material_fields(sender, instance, **kwargs):
 @receiver(post_save, sender=MaterialItem)
 def update_balance_on_material_save(sender, instance, created, **kwargs):
     """
-    به‌روزرسانی موازنه تمام پیمانکاران مرتبط با کالا در صورت تغییر درصد پرتی کالا.
+    به‌روزرسانی موازنه تمام پیمانکاران مرتبط با کالا در صورت تغییر درصد پرتی کالا و پاک کردن کش.
     """
     if not created and hasattr(instance, '_old_waste_percentage') and instance._old_waste_percentage != instance.waste_percentage:
         recalculate_all_balances_for_material(instance.id)
-        invalidate_dashboard_cache()
+    invalidate_dashboard_cache()
+
+
+@receiver(post_delete, sender=MaterialItem)
+def update_balance_on_material_delete(sender, instance, **kwargs):
+    invalidate_dashboard_cache()

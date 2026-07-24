@@ -4,6 +4,8 @@ import { AuthProvider } from './contexts/AuthContext';
 import { ToastProvider } from './contexts/ToastContext';
 import { DownloadProvider } from './contexts/DownloadContext';
 import ProtectedRoute from './components/ProtectedRoute';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { queryClient } from './hooks/apiHooks';
 
 const Login = lazy(() => import('./pages/Login/Login'));
 const DashboardLayout = lazy(() => import('./pages/Dashboard/DashboardLayout'));
@@ -83,43 +85,45 @@ class ErrorBoundary extends React.Component {
 
 function App() {
   return (
-    <AuthProvider>
-      <ToastProvider>
-        <DownloadProvider>
-          <ThemeController>
-            <BrowserRouter>
-              <Suspense fallback={<div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', color: 'var(--text-main)' }}>در حال بارگذاری...</div>}>
-                <ErrorBoundary>
-                  <Routes>
-                    <Route path="/login" element={<Login />} />
-                    
-                    {/* روت‌های دفتر فنی (مدیریتی) */}
-                    <Route element={<ProtectedRoute allowedRoles={['TECHNICAL', 'ADMIN']} />}>
-                      <Route path="/dashboard" element={<DashboardLayout />}>
-                        <Route index element={<DashboardOverview />} />
-                        <Route path="contractors" element={<ContractorsManager />} />
-                        <Route path="materials" element={<MaterialsManager />} />
-                        <Route path="inventory" element={<WarehouseInventory />} />
-                        <Route path="approvals" element={<ApprovalsManager />} />
-                        <Route path="audit-log" element={<AuditLog />} />
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <ToastProvider>
+          <DownloadProvider>
+            <ThemeController>
+              <BrowserRouter>
+                <Suspense fallback={<div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', color: 'var(--text-main)' }}>در حال بارگذاری...</div>}>
+                  <ErrorBoundary>
+                    <Routes>
+                      <Route path="/login" element={<Login />} />
+                      
+                      {/* روت‌های دفتر فنی (مدیریتی) */}
+                      <Route element={<ProtectedRoute allowedRoles={['TECHNICAL', 'ADMIN']} />}>
+                        <Route path="/dashboard" element={<DashboardLayout />}>
+                          <Route index element={<DashboardOverview />} />
+                          <Route path="contractors" element={<ContractorsManager />} />
+                          <Route path="materials" element={<MaterialsManager />} />
+                          <Route path="inventory" element={<WarehouseInventory />} />
+                          <Route path="approvals" element={<ApprovalsManager />} />
+                          <Route path="audit-log" element={<AuditLog />} />
+                        </Route>
                       </Route>
-                    </Route>
-                    
-                    {/* روت‌های انباردار */}
-                    <Route element={<ProtectedRoute allowedRoles={['WAREHOUSE']} />}>
-                      <Route path="/warehouse" element={<Warehouse />} />
-                    </Route>
+                      
+                      {/* روت‌های انباردار */}
+                      <Route element={<ProtectedRoute allowedRoles={['WAREHOUSE']} />}>
+                        <Route path="/warehouse" element={<Warehouse />} />
+                      </Route>
 
-                    {/* در صورت مسیر اشتباه، اگر لاگین نبود برود به لاگین */}
-                    <Route path="*" element={<Navigate to="/login" replace />} />
-                  </Routes>
-                </ErrorBoundary>
-              </Suspense>
-            </BrowserRouter>
-          </ThemeController>
-        </DownloadProvider>
-      </ToastProvider>
-    </AuthProvider>
+                      {/* در صورت مسیر اشتباه، اگر لاگین نبود برود به لاگین */}
+                      <Route path="*" element={<Navigate to="/login" replace />} />
+                    </Routes>
+                  </ErrorBoundary>
+                </Suspense>
+              </BrowserRouter>
+            </ThemeController>
+          </DownloadProvider>
+        </ToastProvider>
+      </AuthProvider>
+    </QueryClientProvider>
   );
 }
 

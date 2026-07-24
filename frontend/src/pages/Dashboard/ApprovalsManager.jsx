@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
 import { useToast } from '../../contexts/ToastContext';
+import { useContractors, useMaterials, useApprovalsList, useCreateApproval } from '../../hooks/apiHooks';
 import { useDownloadManager } from '../../contexts/DownloadContext';
 import { SkeletonTable } from '../../components/Skeleton';
 import JalaliDatePicker from '../../components/JalaliDatePicker';
@@ -69,74 +70,41 @@ const Icons = {
 };
 
 const ApprovalsManager = () => {
-  const [approvals, setApprovals] = useState([]);
-  const [contractors, setContractors] = useState([]);
-  const [materials, setMaterials] = useState([]);
-  
   const [formData, setFormData] = useState({ 
     contractor: '', material: '', approved_quantity: '', 
     contract_number: '', contract_subject: '', 
     approval_date: new Date().toISOString().split('T')[0] 
   });
   
-  const [loading, setLoading] = useState(false);
-  const [submitLoading, setSubmitLoading] = useState(false);
   const [liveReceived, setLiveReceived] = useState(null);
   const [availableContracts, setAvailableContracts] = useState([]);
   const [allowedMaterialIds, setAllowedMaterialIds] = useState(null);
   
   const [isFormOpen, setIsFormOpen] = useState(true);
   const [isListOpen, setIsListOpen] = useState(true);
+  const [page, setPage] = useState(1);
   
   const { showToast } = useToast();
   const { triggerExport } = useDownloadManager();
 
-  const [currentPage, setCurrentPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [totalCount, setTotalCount] = useState(0);
-  const [approvalsLoading, setApprovalsLoading] = useState(false);
+  // React Query Hooks
+  const { data: contractorsRes, isLoading: loadingContractors } = useContractors();
+  const { data: materialsRes, isLoading: loadingMaterials } = useMaterials();
+  const { data: approvalsRes, isLoading: approvalsLoading } = useApprovalsList(page);
+  const createApprovalMutation = useCreateApproval();
 
-  const fetchStaticData = async () => {
-    setLoading(true);
-    try {
-      const [contRes, matRes] = await Promise.all([
-        api.get('contractors/'),
-        api.get('materials/')
-      ]);
-      setContractors(contRes.data.results || contRes.data);
-      setMaterials(matRes.data.results || matRes.data);
-    } catch (err) {
-      console.error("Error fetching static data", err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchApprovals = async (page) => {
-    setApprovalsLoading(true);
-    try {
-      const res = await api.get('approvals/', { params: { page } });
-      if (res.data.results) {
-        setApprovals(res.data.results);
-        setTotalCount(res.data.count);
-        setTotalPages(Math.ceil(res.data.count / 50));
-      } else {
-        setApprovals(res.data);
-        setTotalCount(res.data.length);
-        setTotalPages(1);
-      }
-    } catch (err) {
-      console.error("Error fetching approvals", err);
-    } finally {
-      setApprovalsLoading(false);
-    }
-  };
+  const contractors = contractorsRes?.results || (Array.isArray(contractorsRes) ? contractorsRes : []);
+  const materials = materialsRes?.results || (Array.isArray(materialsRes) ? materialsRes : []);
+  const approvals = approvalsRes?.results || (Array.isArray(approvalsRes) ? approvalsRes : []);
+  const totalCount = approvalsRes?.count || approvals.length;
+  const totalPages = Math.ceil(totalCount / 50) || 1;
+  const loading = loadingContractors || loadingMaterials;
 
   const getPageNumbers = () => {
     const pages = [];
     const delta = 2;
     for (let i = 1; i <= totalPages; i++) {
-      if (i === 1 || i === totalPages || (i >= currentPage - delta && i <= currentPage + delta)) {
+      if (i === 1 || i === totalPages || (i >= page - delta && i <= page + delta)) {
         pages.push(i);
       } else if (pages[pages.length - 1] !== '...') {
         pages.push('...');
@@ -144,14 +112,6 @@ const ApprovalsManager = () => {
     }
     return pages;
   };
-
-  useEffect(() => {
-    fetchStaticData();
-  }, []);
-
-  useEffect(() => {
-    fetchApprovals(currentPage);
-  }, [currentPage]);
 
   useEffect(() => {
     const fetchLiveReceived = async () => {
@@ -248,19 +208,15 @@ const ApprovalsManager = () => {
       showToast('لطفا تاریخ تایید را انتخاب کنید.', 'error');
       return;
     }
-    setSubmitLoading(true);
     try {
-      await api.post('approvals/', formData);
+      await createApprovalMutation.mutateAsync(formData);
       setFormData({ 
         ...formData, 
         material: '', approved_quantity: '', contract_number: '', contract_subject: '' 
       });
       showToast('تاییدیه با موفقیت ثبت شد', 'success');
-      fetchApprovals(currentPage);
     } catch (err) {
       showToast(err.response?.data ? JSON.stringify(err.response.data) : 'خطا در ثبت تاییدیه دفتر فنی', 'error');
-    } finally {
-      setSubmitLoading(false);
     }
   };
 

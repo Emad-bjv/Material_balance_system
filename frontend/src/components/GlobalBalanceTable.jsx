@@ -1,12 +1,7 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import api from '../services/api';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useGlobalRows } from '../hooks/apiHooks';
 
 const GlobalBalanceTable = () => {
-  const [data, setData] = useState([]);
-  const [initialLoading, setInitialLoading] = useState(true);
-  const [fetching, setFetching] = useState(false);
-  const [error, setError] = useState(null);
-
   // Filters State
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
@@ -23,13 +18,36 @@ const GlobalBalanceTable = () => {
   // Pagination & Sorting State
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
-  const [totalCount, setTotalCount] = useState(0);
   const [expandedRow, setExpandedRow] = useState(null);
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
 
-  // AbortController ref for cancelling in-flight requests
-  const abortControllerRef = useRef(null);
-  const filtersLoadedRef = useRef(false);
+  const queryParams = useMemo(() => {
+    const params = {
+      page: currentPage,
+      page_size: itemsPerPage,
+    };
+    if (debouncedSearchQuery) params.search = debouncedSearchQuery;
+    if (selectedCategory) params.category = selectedCategory;
+    if (selectedContractor) params.contractor = selectedContractor;
+    if (selectedMaterial) params.material = selectedMaterial;
+    if (selectedStatus) params.status = selectedStatus;
+    params.return_filters = 'true';
+    return params;
+  }, [currentPage, itemsPerPage, debouncedSearchQuery, selectedCategory, selectedContractor, selectedMaterial, selectedStatus]);
+
+  const { data: responseData, isLoading: initialLoading, isFetching: fetching, error } = useGlobalRows(queryParams);
+
+  const balanceData = responseData?.results || (Array.isArray(responseData) ? responseData : []);
+  const totalCount = responseData?.count || balanceData.length;
+
+  useEffect(() => {
+    if (responseData?.filters) {
+      if (responseData.filters.categories?.length > 0) setCategories(responseData.filters.categories);
+      if (responseData.filters.contractors?.length > 0) setContractors(responseData.filters.contractors);
+      if (responseData.filters.materials?.length > 0) setMaterials(responseData.filters.materials);
+      if (responseData.filters.statuses?.length > 0) setStatuses(responseData.filters.statuses);
+    }
+  }, [responseData]);
 
   // Debounce search query — 700ms to allow comfortable typing
   useEffect(() => {
@@ -45,74 +63,6 @@ const GlobalBalanceTable = () => {
     setCurrentPage(1);
     setExpandedRow(null);
   }, [selectedCategory, selectedContractor, selectedMaterial, selectedStatus]);
-
-  // Fetch balance rows with filters and pagination
-  const fetchBalanceRows = useCallback(async () => {
-    // Cancel any previous in-flight request
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    try {
-      setFetching(true);
-      const params = {
-        page: currentPage,
-        page_size: itemsPerPage,
-      };
-      if (debouncedSearchQuery) params.search = debouncedSearchQuery;
-      if (selectedCategory) params.category = selectedCategory;
-      if (selectedContractor) params.contractor = selectedContractor;
-      if (selectedMaterial) params.material = selectedMaterial;
-      if (selectedStatus) params.status = selectedStatus;
-
-      // Query static filter lists on first load
-      if (!filtersLoadedRef.current) {
-        params.return_filters = 'true';
-      }
-
-      const res = await api.get('balance/global-rows/', { params, signal: controller.signal });
-
-      // Don't update state if this request was aborted
-      if (controller.signal.aborted) return;
-
-      if (res.data.results) {
-        setData(res.data.results);
-        setTotalCount(res.data.count);
-        if (res.data.filters) {
-          filtersLoadedRef.current = true;
-          if (res.data.filters.categories.length > 0) setCategories(res.data.filters.categories);
-          if (res.data.filters.contractors.length > 0) setContractors(res.data.filters.contractors);
-          if (res.data.filters.materials.length > 0) setMaterials(res.data.filters.materials);
-          if (res.data.filters.statuses.length > 0) setStatuses(res.data.filters.statuses);
-        }
-      } else {
-        setData(res.data);
-        setTotalCount(res.data.length);
-      }
-    } catch (err) {
-      // Ignore abort errors
-      if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError' || err?.name === 'AbortError') return;
-      console.error("Error fetching global balance rows", err);
-      setError("خطا در بارگذاری اطلاعات موازنه کل.");
-    } finally {
-      if (!controller.signal.aborted) {
-        setFetching(false);
-        setInitialLoading(false);
-      }
-    }
-  }, [currentPage, debouncedSearchQuery, selectedCategory, selectedContractor, selectedMaterial, selectedStatus]);
-
-  useEffect(() => {
-    fetchBalanceRows();
-    // Cleanup on unmount
-    return () => {
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
-    };
-  }, [fetchBalanceRows]);
 
   // Server-side mapping for pagination view
   const totalPages = Math.ceil(totalCount / itemsPerPage);
@@ -274,8 +224,8 @@ const GlobalBalanceTable = () => {
             </tr>
           </thead>
           <tbody>
-            {data.length > 0 ? (
-              data.map((row, idx) => {
+            {balanceData.length > 0 ? (
+              balanceData.map((row, idx) => {
                 const globalIdx = indexOfFirstItem + idx + 1;
                 const isExpanded = expandedRow === idx;
                 const isStringBalance = typeof row.balance === 'string';

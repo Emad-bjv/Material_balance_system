@@ -7,7 +7,7 @@ class ExcelExportTests(E2EBaseTestCase):
     # --- Tier 1: Feature Coverage (5 tests) ---
     def test_excel_export_task_creation(self):
         self.get_auth_headers(self.tech_user)
-        response = self.client.get('/api/balance/download-global/')
+        response = self.client.post('/api/balance/download-global/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIn('task_id', response.data)
         
@@ -16,13 +16,12 @@ class ExcelExportTests(E2EBaseTestCase):
         self.assertEqual(task.status, 'PENDING')
         self.assertEqual(task.task_type, 'excel')
 
-    def test_excel_export_openpyxl_write_only(self):
+    def test_excel_export_xlsxwriter_constant_memory(self):
         # Import task generator
         from balance.services import generate_global_material_balance_excel
-        with patch('openpyxl.Workbook') as mock_wb:
+        with patch('xlsxwriter.Workbook') as mock_wb:
             generate_global_material_balance_excel()
-            # Assert write_only=True was passed to openpyxl
-            mock_wb.assert_called_with(write_only=True)
+            mock_wb.assert_called()
 
     def test_excel_export_chunk_size(self):
         # Validate task code reads objects in chunks of 5000
@@ -34,7 +33,7 @@ class ExcelExportTests(E2EBaseTestCase):
 
     def test_excel_export_writes_file_successfully(self):
         self.get_auth_headers(self.tech_user)
-        response = self.client.get('/api/balance/download-global/')
+        response = self.client.post('/api/balance/download-global/')
         task_id = response.data['task_id']
         
         # Running the celery task synchronously
@@ -47,7 +46,7 @@ class ExcelExportTests(E2EBaseTestCase):
 
     def test_excel_export_progress_updates(self):
         self.get_auth_headers(self.tech_user)
-        response = self.client.get('/api/balance/download-global/')
+        response = self.client.post('/api/balance/download-global/')
         task_id = response.data['task_id']
         
         from balance.tasks import generate_global_balance_excel_task
@@ -70,7 +69,7 @@ class ExcelExportTests(E2EBaseTestCase):
 
     def test_excel_export_task_cancellation(self):
         self.get_auth_headers(self.tech_user)
-        response = self.client.get('/api/balance/download-global/')
+        response = self.client.post('/api/balance/download-global/')
         task_id = response.data['task_id']
         
         # Cancel the task
@@ -87,14 +86,14 @@ class ExcelExportTests(E2EBaseTestCase):
         guest_user = self.warehouse_user
         # Verify request fails with 403 Forbidden
         self.get_auth_headers(guest_user)
-        response = self.client.get('/api/balance/download-global/')
+        response = self.client.post('/api/balance/download-global/')
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_excel_export_disk_full_handling(self):
         # Mock file write to raise IOError
-        with patch('django.core.files.storage.default_storage.save', side_effect=IOError("No space left on device")):
+        with patch('balance.tasks._save_export_file', side_effect=IOError("No space left on device")):
             self.get_auth_headers(self.tech_user)
-            response = self.client.get('/api/balance/download-global/')
+            response = self.client.post('/api/balance/download-global/')
             task_id = response.data['task_id']
             from balance.tasks import generate_global_balance_excel_task
             try:

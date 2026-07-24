@@ -1,6 +1,6 @@
 from rest_framework import status
 from balance.e2e_tests.helpers import E2EBaseTestCase
-from balance.models import Contractor, MaterialItem, WarehouseTransaction, AuditLog
+from balance.models import Contractor, MaterialItem, WarehouseTransaction, AuditLog, TechnicalOfficeApproval
 
 class ServerSidePaginationTests(E2EBaseTestCase):
     # --- Tier 1: Feature Coverage (5 tests) ---
@@ -66,6 +66,8 @@ class ServerSidePaginationTests(E2EBaseTestCase):
     def test_pagination_empty_results_page(self):
         self.get_auth_headers(self.tech_user)
         # Fetching a valid page layout on empty contractors table
+        WarehouseTransaction.objects.all().delete()
+        TechnicalOfficeApproval.objects.all().delete()
         Contractor.objects.all().delete()
         response = self.client.get('/api/contractors/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)

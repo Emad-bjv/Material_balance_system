@@ -120,17 +120,20 @@ class BalanceMathTests(TestCase):
 
     def test_jalali_date_field(self):
         import jdatetime
+        import datetime
         contractor = Contractor.objects.create(first_name="مهدی", last_name="کریمی")
         
+        # ثبت تراکنش ورود جهت تامین موجودی انبار
         WarehouseTransaction.objects.create(
             transaction_type='IN',
             material=self.material,
             quantity=Decimal('200'),
             date=jdatetime.date(1402, 5, 10)
         )
-        
-        # ثبت تراکنش با استفاده از jdatetime.date
+
+        # ثبت تراکنش خروج با استفاده از jdatetime.date (تبدیل خودکار به میلادی در دیتابیس)
         j_date = jdatetime.date(1402, 5, 10)
+        g_date = j_date.togregorian()
         txn = WarehouseTransaction.objects.create(
             transaction_type='OUT',
             material=self.material,
@@ -139,15 +142,13 @@ class BalanceMathTests(TestCase):
             date=j_date
         )
         
-        # بازیابی تراکنش و بررسی نوع فیلد تاریخ
+        # بازیابی تراکنش و بررسی نوع فیلد تاریخ (باید datetime.date میلادی استاندارد باشد)
         retrieved_txn = WarehouseTransaction.objects.get(pk=txn.pk)
-        self.assertIsInstance(retrieved_txn.date, jdatetime.date)
-        self.assertEqual(retrieved_txn.date.year, 1402)
-        self.assertEqual(retrieved_txn.date.month, 5)
-        self.assertEqual(retrieved_txn.date.day, 10)
+        self.assertIsInstance(retrieved_txn.date, datetime.date)
+        self.assertEqual(retrieved_txn.date, g_date)
         
-        # تست فیلتر کردن با شیء jdatetime.date
-        self.assertTrue(WarehouseTransaction.objects.filter(date=j_date).exists())
+        # تست فیلتر کردن با شیء تاریخ
+        self.assertTrue(WarehouseTransaction.objects.filter(date=g_date).exists())
 
     def test_pdf_generation_under_review(self):
         from .pdf_service import get_balance_pdf_response
@@ -458,4 +459,139 @@ class DashboardViewsTests(APITestCase):
         self.assertIn('time_trends', res.data)
         self.assertIn('material_distribution', res.data)
         self.assertIn('balance_status', res.data)
+
+    def test_dashboard_charts_caching_and_invalidation(self):
+        from django.core.cache import cache
+        cache.clear()
+
+        url = reverse('dashboard-charts')
+        res1 = self.client.get(url, {'period': 'month'})
+        self.assertEqual(res1.status_code, status.HTTP_200_OK)
+
+        # Confirm data is cached
+        version = cache.get('dashboard_charts_version', 1)
+        cache_key = f"dashboard_charts_v{version}_month_None_None_None_None_None"
+        cached_val = cache.get(cache_key)
+        self.assertIsNotNone(cached_val)
+        self.assertEqual(res1.data, cached_val)
+
+        # Trigger material creation to verify cache invalidation signal
+        MaterialItem.objects.create(
+            name="جدید کابل",
+            work_category=self.category,
+            unit="M",
+            waste_percentage=Decimal("5.00")
+        )
+
+        # Old cache key should be invalidated/version updated
+        cached_val_after = cache.get(cache_key)
+        self.assertIsNone(cached_val_after)
+
+        res2 = self.client.get(url, {'period': 'month'})
+        self.assertEqual(res2.status_code, status.HTTP_200_OK)
+
+
+from unittest.mock import patch, Mock
+from .views import DownloadReportThrottle
+
+class ThrottleTests(APITestCase):
+    def setUp(self):
+        self.user = User.objects.create_superuser(username="throttleuser", password="password", email="throttle@test.com")
+        self.user.role = "TECHNICAL"
+        self.user.save()
+        self.client.force_authenticate(user=self.user)
+
+    @patch.object(DownloadReportThrottle, 'get_rate', return_value='2/hour')
+    def test_download_report_throttle(self, mock_rate):
+        from django.core.cache import cache
+        cache.clear()
+        
+        url = reverse('balance-download')
+        res1 = self.client.get(url)
+        res2 = self.client.get(url)
+        res3 = self.client.get(url)
+
+        self.assertNotEqual(res1.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertNotEqual(res2.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(res3.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        cache.clear()
+
+
+from .permissions import (
+    BaseActiveUserPermission,
+    IsTechnicalOffice,
+    IsWarehouseKeeper,
+    IsTechnicalOfficeOrWarehouse,
+    CanDownloadBalanceReport,
+    CanDownloadWarehouseReport,
+    IsTechnicalReadOnlyOrAdmin,
+)
+
+class PermissionTests(TestCase):
+    def setUp(self):
+        self.anonymous_user = Mock(is_authenticated=False, is_active=False)
+        self.inactive_user = Mock(is_authenticated=True, is_active=False, is_superuser=False)
+        self.superuser = Mock(is_authenticated=True, is_active=True, is_superuser=True)
+        self.technical_user = Mock(is_authenticated=True, is_active=True, is_superuser=False, role='TECHNICAL', groups=Mock(filter=Mock(return_value=Mock(exists=Mock(return_value=False)))))
+        self.warehouse_user = Mock(is_authenticated=True, is_active=True, is_superuser=False, role='WAREHOUSE', groups=Mock(filter=Mock(return_value=Mock(exists=Mock(return_value=False)))))
+        self.other_user = Mock(is_authenticated=True, is_active=True, is_superuser=False, role='OTHER', groups=Mock(filter=Mock(return_value=Mock(exists=Mock(return_value=False)))))
+
+    def test_base_active_user_permission(self):
+        perm = BaseActiveUserPermission()
+        req_anon = Mock(user=self.anonymous_user)
+        req_inactive = Mock(user=self.inactive_user)
+        req_super = Mock(user=self.superuser)
+
+        self.assertFalse(perm.has_permission(req_anon, None))
+        self.assertFalse(perm.has_permission(req_inactive, None))
+        self.assertTrue(perm.has_permission(req_super, None))
+        self.assertFalse(perm.has_object_permission(req_anon, None, None))
+        self.assertFalse(perm.has_object_permission(req_inactive, None, None))
+        self.assertTrue(perm.has_object_permission(req_super, None, None))
+
+    def test_is_technical_office(self):
+        perm = IsTechnicalOffice()
+        self.assertTrue(perm.has_permission(Mock(user=self.technical_user), None))
+        self.assertFalse(perm.has_permission(Mock(user=self.warehouse_user), None))
+
+    def test_is_warehouse_keeper(self):
+        perm = IsWarehouseKeeper()
+        self.assertTrue(perm.has_permission(Mock(user=self.warehouse_user), None))
+        self.assertFalse(perm.has_permission(Mock(user=self.technical_user), None))
+
+        from .models import TechnicalOfficeApproval
+        approval_obj = TechnicalOfficeApproval()
+        req_wh = Mock(user=self.warehouse_user)
+        self.assertFalse(perm.has_object_permission(req_wh, None, approval_obj))
+
+    def test_is_technical_office_or_warehouse(self):
+        perm = IsTechnicalOfficeOrWarehouse()
+        req_tech_get = Mock(user=self.technical_user, method='GET')
+        req_tech_post = Mock(user=self.technical_user, method='POST')
+        req_wh_get = Mock(user=self.warehouse_user, method='GET')
+        req_wh_post = Mock(user=self.warehouse_user, method='POST')
+
+        self.assertTrue(perm.has_permission(req_tech_get, None))
+        self.assertTrue(perm.has_permission(req_tech_post, None))
+        self.assertTrue(perm.has_permission(req_wh_get, None))
+        self.assertFalse(perm.has_permission(req_wh_post, None))
+
+    def test_can_download_balance_report(self):
+        perm = CanDownloadBalanceReport()
+        self.assertTrue(perm.has_permission(Mock(user=self.technical_user), None))
+        self.assertFalse(perm.has_permission(Mock(user=self.warehouse_user), None))
+
+    def test_can_download_warehouse_report(self):
+        perm = CanDownloadWarehouseReport()
+        self.assertTrue(perm.has_permission(Mock(user=self.warehouse_user), None))
+        self.assertFalse(perm.has_permission(Mock(user=self.technical_user), None))
+
+    def test_is_technical_read_only_or_admin(self):
+        perm = IsTechnicalReadOnlyOrAdmin()
+        self.assertTrue(perm.has_permission(Mock(user=self.technical_user, method='GET'), None))
+        self.assertFalse(perm.has_permission(Mock(user=self.technical_user, method='POST'), None))
+        self.assertTrue(perm.has_permission(Mock(user=self.superuser, method='POST'), None))
+
+
+
 

@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useContext } from 'react';
 import api from '../../services/api';
 import { useToast } from '../../contexts/ToastContext';
 import { useDownloadManager } from '../../contexts/DownloadContext';
+import { useContractors, useCreateContractor, useDeleteContractor } from '../../hooks/apiHooks';
 import { SkeletonTable } from '../../components/Skeleton';
 import { AuthContext } from '../../contexts/AuthContext';
 import { toPersianDigits, formatPersianNumber, toPersianDate } from '../../utils/persianNumbers';
@@ -29,38 +30,24 @@ const ContractorsManager = () => {
   const { user } = useContext(AuthContext);
   const isReadOnly = !user?.is_superuser;
 
-  const [contractors, setContractors] = useState([]);
-  const [totalCount, setTotalCount] = useState(0);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(true);
   const [formData, setFormData] = useState({ first_name: '', last_name: '' });
-  const [submitLoading, setSubmitLoading] = useState(false);
   const { showToast } = useToast();
   const { triggerExport } = useDownloadManager();
   
+  // React Query Hooks
+  const { data: contractorsRes, isLoading: loading } = useContractors(page, search);
+  const createContractorMutation = useCreateContractor();
+  const deleteContractorMutation = useDeleteContractor();
+
+  const contractors = contractorsRes?.results || (Array.isArray(contractorsRes) ? contractorsRes : []);
+  const totalCount = contractorsRes?.count || contractors.length;
+
   // Modal states
   const [selectedContractor, setSelectedContractor] = useState(null);
   const [contractorRequests, setContractorRequests] = useState([]);
   const [loadingRequests, setLoadingRequests] = useState(false);
-
-  const fetchContractors = async () => {
-    setLoading(true);
-    try {
-      const response = await api.get(`contractors/?page=${page}&search=${search}`);
-      if (response.data.results) {
-        setContractors(response.data.results);
-        setTotalCount(response.data.count);
-      } else {
-        setContractors(response.data);
-        setTotalCount(response.data.length);
-      }
-    } catch (err) {
-      console.error("Error fetching contractors", err);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleContractorClick = async (contractor) => {
     setSelectedContractor(contractor);
@@ -78,35 +65,26 @@ const ContractorsManager = () => {
     }
   };
 
-  useEffect(() => {
-    fetchContractors();
-  }, [page, search]);
-
   const handleChange = (e) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setSubmitLoading(true);
     try {
-      await api.post('contractors/', formData);
+      await createContractorMutation.mutateAsync(formData);
       setFormData({ first_name: '', last_name: '' });
       showToast('پیمانکار با موفقیت ثبت شد', 'success');
-      fetchContractors(); // Refresh the list
     } catch (err) {
       showToast(err.response?.data ? JSON.stringify(err.response.data) : 'خطا در ثبت پیمانکار.', 'error');
-    } finally {
-      setSubmitLoading(false);
     }
   };
 
   const handleDelete = async (id) => {
     if (window.confirm('آیا از حذف این پیمانکار اطمینان دارید؟ تمام تراکنش‌های مرتبط ممکن است تحت تاثیر قرار گیرند.')) {
       try {
-        await api.delete(`contractors/${id}/`);
+        await deleteContractorMutation.mutateAsync(id);
         showToast('پیمانکار حذف شد', 'success');
-        fetchContractors();
       } catch (err) {
         showToast('امکان حذف پیمانکار وجود ندارد. (شاید دارای تراکنش فعال باشد)', 'error');
       }
@@ -157,8 +135,8 @@ const ContractorsManager = () => {
                 required 
               />
             </div>
-            <button type="submit" className="btn btn-primary" disabled={submitLoading} style={{ height: '46px', minWidth: '140px' }}>
-              {submitLoading ? 'در حال ثبت...' : (
+            <button type="submit" className="btn btn-primary" disabled={createContractorMutation.isPending} style={{ height: '46px', minWidth: '140px' }}>
+              {createContractorMutation.isPending ? 'در حال ثبت...' : (
                 <>{Icons.plus} ثبت پیمانکار</>
               )}
             </button>

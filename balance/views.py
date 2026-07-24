@@ -4,7 +4,7 @@ views.py - ویوهای DRF برای سیستم بالانس متریال جها
 """
 
 from rest_framework import viewsets, status
-from rest_framework.decorators import api_view, permission_classes, action
+from rest_framework.decorators import api_view, permission_classes, action, throttle_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
@@ -43,7 +43,21 @@ from .services import (
     get_warehouse_inventory_excel_response,
     get_contractors_excel_response,
     get_approvals_excel_response,
+    get_dashboard_charts_data,
+    get_contractor_queryset,
+    get_work_category_queryset,
+    get_technical_approval_summary_data,
+    get_dashboard_summary_data,
+    get_live_material_inventory_data,
+    get_global_material_inventory_queryset,
+    get_inbound_summary_queryset,
+    get_inbound_details_queryset,
+    get_live_contractor_material_received_data,
+    get_system_notifications_data,
+    get_contractor_outbound_summary_data,
+    get_technical_approval_summary_details_data,
 )
+from .csv_service import get_global_balance_csv_streaming_response
 from .pdf_service import get_balance_pdf_response
 
 
@@ -72,11 +86,19 @@ class AuditMixin:
     """
 
     def _get_client_ip(self, request):
-        """استخراج آدرس IP واقعی کاربر"""
-        x_forwarded = request.META.get('HTTP_X_FORWARDED_FOR')
-        if x_forwarded:
-            return x_forwarded.split(',')[0].strip()
-        return request.META.get('REMOTE_ADDR')
+        """استخراج آدرس IP واقعی کاربر با بررسی اعتبار پراکسی معکوس"""
+        from django.conf import settings
+        
+        remote_addr = request.META.get('REMOTE_ADDR')
+        trusted_proxies = getattr(settings, 'TRUSTED_PROXIES', ['127.0.0.1', '::1'])
+        
+        if remote_addr in trusted_proxies:
+            x_forwarded = request.META.get('HTTP_X_FORWARDED_FOR')
+            if x_forwarded:
+                # اولین مقدار در هدر XFF آی‌پی واقعی کلاینت اصلی است
+                return x_forwarded.split(',')[0].strip()
+        
+        return remote_addr
 
     def _get_model_name(self):
         """نام فارسی مدل"""
@@ -168,23 +190,13 @@ class ContractorViewSet(AuditMixin, viewsets.ModelViewSet):
     pagination_class = StandardResultsSetPagination
 
     def get_queryset(self):
-        qs = Contractor.objects.annotate(
-            transaction_count=Count('warehousetransaction')
-        ).order_by('first_name', 'last_name')
-        
         search = self.request.query_params.get('search')
-        if search:
-            from django.db.models import Q
-            qs = qs.filter(
-                Q(first_name__icontains=search) |
-                Q(last_name__icontains=search)
-            )
-        return qs
+        return get_contractor_queryset(search=search)
 
     def get_permissions(self):
         if self.action in ('list', 'retrieve', 'received_materials'):
-            return [IsAuthenticated(), IsTechnicalOfficeOrWarehouse()]
-        return [IsAuthenticated(), IsTechnicalReadOnlyOrAdmin()]
+            return [IsTechnicalOfficeOrWarehouse()]
+        return [IsTechnicalOffice()]
 
     @action(detail=True, methods=['get'], url_path='received-materials')
     def received_materials(self, request, pk=None):
@@ -204,19 +216,13 @@ class WorkCategoryViewSet(AuditMixin, viewsets.ModelViewSet):
     pagination_class = StandardResultsSetPagination
 
     def get_queryset(self):
-        qs = WorkCategory.objects.annotate(
-            materials_count=Count('materials')
-        ).order_by('name')
-        
         search = self.request.query_params.get('search')
-        if search:
-            qs = qs.filter(name__icontains=search)
-        return qs
+        return get_work_category_queryset(search=search)
 
     def get_permissions(self):
         if self.action in ('list', 'retrieve'):
-            return [IsAuthenticated(), IsTechnicalOfficeOrWarehouse()]
-        return [IsAuthenticated(), IsTechnicalReadOnlyOrAdmin()]
+            return [IsTechnicalOfficeOrWarehouse()]
+        return [IsTechnicalOffice()]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -288,8 +294,8 @@ class MaterialItemViewSet(AuditMixin, viewsets.ModelViewSet):
 
     def get_permissions(self):
         if self.action in ('list', 'retrieve'):
-            return [IsAuthenticated(), IsTechnicalOfficeOrWarehouse()]
-        return [IsAuthenticated(), IsTechnicalReadOnlyOrAdmin()]
+            return [IsTechnicalOfficeOrWarehouse()]
+        return [IsTechnicalOffice()]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -306,8 +312,8 @@ class WarehouseTransactionViewSet(AuditMixin, viewsets.ModelViewSet):
 
     def get_permissions(self):
         if self.action in ('list', 'retrieve'):
-            return [IsAuthenticated()]
-        return [IsAuthenticated(), IsWarehouseKeeper()]
+            return [IsTechnicalOfficeOrWarehouse()]
+        return [IsWarehouseKeeper()]
 
     def get_queryset(self):
         qs = WarehouseTransaction.objects.select_related(
@@ -348,16 +354,14 @@ class WarehouseTransactionViewSet(AuditMixin, viewsets.ModelViewSet):
             if material.isdigit():
                 qs = qs.filter(material_id=int(material))
 
-        # اعتبارسنجی تاریخ‌ها (فرمت YYYY-MM-DD)
-        import re
-        date_pattern = re.compile(r'^\d{4}-\d{2}-\d{2}$')
-
-        from_date = params.get('from_date', '')
-        if from_date and date_pattern.match(from_date):
+        # اعتبارسنجی تاریخ‌ها
+        from .utils import parse_date_query_param
+        from_date = parse_date_query_param(params.get('from_date', ''))
+        if from_date:
             qs = qs.filter(date__gte=from_date)
 
-        to_date = params.get('to_date', '')
-        if to_date and date_pattern.match(to_date):
+        to_date = parse_date_query_param(params.get('to_date', ''))
+        if to_date:
             qs = qs.filter(date__lte=to_date)
 
         return qs
@@ -385,13 +389,11 @@ class WarehouseTransactionViewSet(AuditMixin, viewsets.ModelViewSet):
         return Response(list(qs))
 
     def destroy(self, request, *args, **kwargs):
-        import jdatetime
         from django.utils import timezone
         from datetime import timedelta
         instance = self.get_object()
         limit = timezone.now() - timedelta(hours=24)
-        limit_jalali = jdatetime.datetime.fromgregorian(datetime=limit)
-        if instance.created_at < limit_jalali:
+        if instance.created_at < limit:
             return Response(
                 {'detail': 'تراکنش‌های بیش از ۲۴ ساعت گذشته قابل حذف نیستند.'},
                 status=status.HTTP_403_FORBIDDEN,
@@ -407,7 +409,7 @@ class TechnicalOfficeApprovalViewSet(AuditMixin, viewsets.ModelViewSet):
     pagination_class = StandardResultsSetPagination
 
     def get_permissions(self):
-        return [IsAuthenticated(), IsTechnicalOffice()]
+        return [IsTechnicalOffice()]
 
     def get_queryset(self):
         qs = TechnicalOfficeApproval.objects.select_related(
@@ -430,8 +432,6 @@ class TechnicalOfficeApprovalViewSet(AuditMixin, viewsets.ModelViewSet):
                 Q(contractor__last_name__icontains=search) |
                 Q(contract_number__icontains=search)
             )
-        import re
-        date_pattern = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
         contractor = params.get('contractor')
         if contractor and contractor.isdigit():
@@ -441,12 +441,13 @@ class TechnicalOfficeApprovalViewSet(AuditMixin, viewsets.ModelViewSet):
         if material and material.isdigit():
             qs = qs.filter(material_id=int(material))
 
-        from_date = params.get('from_date', '')
-        if from_date and date_pattern.match(from_date):
+        from .utils import parse_date_query_param
+        from_date = parse_date_query_param(params.get('from_date', ''))
+        if from_date:
             qs = qs.filter(approval_date__gte=from_date)
 
-        to_date = params.get('to_date', '')
-        if to_date and date_pattern.match(to_date):
+        to_date = parse_date_query_param(params.get('to_date', ''))
+        if to_date:
             qs = qs.filter(approval_date__lte=to_date)
 
         return qs
@@ -458,32 +459,17 @@ class TechnicalOfficeApprovalViewSet(AuditMixin, viewsets.ModelViewSet):
                 {'detail': 'این بخش فقط برای دفتر فنی قابل دسترسی است.'},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        data = (
-            TechnicalOfficeApproval.objects
-            .values('contractor__first_name', 'contractor__last_name', 'material__name', 'material__unit')
-            .annotate(
-                total_approved=Sum('approved_quantity'),
-                records_count=Count('id'),
-            )
-            .order_by('contractor__first_name', 'contractor__last_name', 'material__name')
-        )
-        return Response(list(data))
+        data = get_technical_approval_summary_data()
+        return Response(data)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # ۵. دانلود گزارش بالانس متریال (اکسل)
 # ─────────────────────────────────────────────────────────────────────────────
 @api_view(['GET'])
-@permission_classes([IsAuthenticated, CanDownloadBalanceReport])
+@throttle_classes([DownloadReportThrottle])
+@permission_classes([CanDownloadBalanceReport])
 def download_balance(request):
-    # اعمال Rate Limit برای این endpoint (حداکثر ۱۰ بار در ساعت)
-    throttle = DownloadReportThrottle()
-    if not throttle.allow_request(request, None):
-        return Response(
-            {'detail': 'تعداد درخواست‌های دانلود شما بیش از حد مجاز است. لطفاً بعداً مجدداً تلاش کنید.'},
-            status=status.HTTP_429_TOO_MANY_REQUESTS,
-        )
-
     # اعتبارسنجی ورودی‌ها
     contractor_id = request.GET.get('contractor_id')
     material_id   = request.GET.get('material_id')
@@ -508,20 +494,14 @@ def download_balance(request):
 # ─────────────────────────────────────────────────────────────────────────────
 # ۶. دانلود گزارش موازنه کل (اکسل)
 # ─────────────────────────────────────────────────────────────────────────────
-@api_view(['GET'])
-@permission_classes([IsAuthenticated, CanDownloadBalanceReport])
+@api_view(['POST'])
+@throttle_classes([DownloadReportThrottle])
+@permission_classes([CanDownloadBalanceReport])
 def download_global_balance(request):
-    throttle = DownloadReportThrottle()
-    if not throttle.allow_request(request, None):
-        return Response(
-            {'detail': 'تعداد درخواست‌های دانلود شما بیش از حد مجاز است. لطفاً بعداً مجدداً تلاش کنید.'},
-            status=status.HTTP_429_TOO_MANY_REQUESTS,
-        )
-
     from .models import ExportTask
     from .tasks import generate_global_balance_excel_task
 
-    resume_from = request.GET.get('resume_from')
+    resume_from = request.data.get('resume_from') or request.query_params.get('resume_from')
 
     # ایجاد تسک جدید در دیتابیس
     task = ExportTask.objects.create(status='PENDING', task_type='excel', progress=0, eta=0)
@@ -540,20 +520,14 @@ def download_global_balance(request):
     })
 
 
-@api_view(['GET'])
-@permission_classes([IsAuthenticated, CanDownloadBalanceReport])
+@api_view(['POST'])
+@throttle_classes([DownloadReportThrottle])
+@permission_classes([CanDownloadBalanceReport])
 def download_global_pdf(request):
-    throttle = DownloadReportThrottle()
-    if not throttle.allow_request(request, None):
-        return Response(
-            {'detail': 'تعداد درخواست‌های دانلود شما بیش از حد مجاز است. لطفاً بعداً مجدداً تلاش کنید.'},
-            status=status.HTTP_429_TOO_MANY_REQUESTS,
-        )
-
     from .models import ExportTask
     from .tasks import generate_global_balance_pdf_task
 
-    resume_from = request.GET.get('resume_from')
+    resume_from = request.data.get('resume_from') or request.query_params.get('resume_from')
 
     # ایجاد تسک جدید در دیتابیس
     task = ExportTask.objects.create(status='PENDING', task_type='pdf', progress=0, eta=0)
@@ -670,15 +644,9 @@ def active_export_tasks(request):
 # ۷. دانلود گزارش بالانس متریال (PDF)
 # ─────────────────────────────────────────────────────────────────────────────
 @api_view(['GET'])
-@permission_classes([IsAuthenticated, CanDownloadBalanceReport])
+@throttle_classes([DownloadReportThrottle])
+@permission_classes([CanDownloadBalanceReport])
 def download_balance_pdf(request):
-    throttle = DownloadReportThrottle()
-    if not throttle.allow_request(request, None):
-        return Response(
-            {'detail': 'تعداد درخواست‌های دانلود شما بیش از حد مجاز است.'},
-            status=status.HTTP_429_TOO_MANY_REQUESTS,
-        )
-
     contractor_ids_str = request.GET.get('contractor_ids')
     material_ids_str   = request.GET.get('material_ids')
     contractor_id = request.GET.get('contractor_id')
@@ -712,15 +680,9 @@ def download_balance_pdf(request):
 # ۸. دانلود لیست تراکنش‌های انبار (اکسل)
 # ─────────────────────────────────────────────────────────────────────────────
 @api_view(['GET'])
-@permission_classes([IsAuthenticated, CanDownloadWarehouseReport])
+@throttle_classes([DownloadReportThrottle])
+@permission_classes([CanDownloadBalanceReport])
 def download_warehouse_inventory(request):
-    throttle = DownloadReportThrottle()
-    if not throttle.allow_request(request, None):
-        return Response(
-            {'detail': 'تعداد درخواست‌های دانلود شما بیش از حد مجاز است. لطفاً بعداً مجدداً تلاش کنید.'},
-            status=status.HTTP_429_TOO_MANY_REQUESTS,
-        )
-
     return get_warehouse_inventory_excel_response(is_superuser=request.user.is_superuser)
 
 
@@ -750,61 +712,30 @@ def current_user(request):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated, IsTechnicalOffice])
+@permission_classes([CanDownloadBalanceReport])
 def dashboard_summary(request):
     """
     تولید دیتای داشبورد برای فرانت‌اند (مخصوص دفتر فنی).
     شامل مجموع ورودی، خروجی، کارهای تایید شده و موازنه پیمانکاران.
     """
-    from django.core.cache import cache
-    
-    cached_data = cache.get('dashboard_summary_data')
-    if cached_data:
-        return Response(cached_data)
-
-    from django.db.models import Case, When, Value, Sum, F, DecimalField
-
-    tx_summary = WarehouseTransaction.objects.values('material__unit').annotate(
-        total_in=Sum(Case(When(transaction_type='IN', then=F('quantity')), default=0, output_field=DecimalField())),
-        total_out=Sum(Case(When(transaction_type='OUT', then=F('quantity')), default=0, output_field=DecimalField()))
-    )
-    total_in = {item['material__unit']: float(item['total_in']) for item in tx_summary if item['total_in']}
-    total_out = {item['material__unit']: float(item['total_out']) for item in tx_summary if item['total_out']}
-
-    total_approved_qs = TechnicalOfficeApproval.objects \
-        .values('material__unit') \
-        .annotate(total=Sum('approved_quantity'))
-    total_approved = {item['material__unit']: float(item['total']) for item in total_approved_qs}
-
-    summary = get_contractors_balance_summary()
-    data = {
-        'total_in': total_in,
-        'total_out': total_out,
-        'total_approved': total_approved,
-        'contractors': summary
-    }
-    cache.set('dashboard_summary_data', data, timeout=None)
+    data = get_dashboard_summary_data()
     return Response(data)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # دانلود خروجی‌های اکسل جدید
 # ─────────────────────────────────────────────────────────────────────────────
 @api_view(['GET'])
-@permission_classes([IsAuthenticated, IsTechnicalReadOnlyOrAdmin])
+@throttle_classes([DownloadReportThrottle])
+@permission_classes([CanDownloadBalanceReport])
 def download_contractors(request):
     from .services import get_contractors_excel_response
-    throttle = DownloadReportThrottle()
-    if not throttle.allow_request(request, None):
-        return Response({'detail': 'تعداد درخواست‌ها بیش از حد مجاز است.'}, status=429)
     return get_contractors_excel_response(is_superuser=request.user.is_superuser)
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated, IsTechnicalReadOnlyOrAdmin])
+@throttle_classes([DownloadReportThrottle])
+@permission_classes([CanDownloadBalanceReport])
 def download_approvals(request):
     from .services import get_approvals_excel_response
-    throttle = DownloadReportThrottle()
-    if not throttle.allow_request(request, None):
-        return Response({'detail': 'تعداد درخواست‌ها بیش از حد مجاز است.'}, status=429)
     return get_approvals_excel_response(is_superuser=request.user.is_superuser)
 
 
@@ -812,103 +743,14 @@ def download_approvals(request):
 # ۹. دانلود خروجی CSV موازنه کل (سریع‌ترین مسیر برای داده‌های کامل)
 # ─────────────────────────────────────────────────────────────────────────────
 @api_view(['GET'])
-@permission_classes([IsAuthenticated, CanDownloadBalanceReport])
+@throttle_classes([DownloadReportThrottle])
+@permission_classes([CanDownloadBalanceReport])
 def global_balance_csv(request):
     """
     خروجی CSV کامل موازنه کل کارگاه با StreamingHttpResponse.
     سریع‌ترین مسیر برای دانلود تمام داده‌ها بدون نیاز به Celery.
     """
-    import csv
-    from django.http import StreamingHttpResponse
-    from .models import GlobalMaterialBalance
-
-    throttle = DownloadReportThrottle()
-    if not throttle.allow_request(request, None):
-        return Response(
-            {'detail': 'تعداد درخواست‌های دانلود شما بیش از حد مجاز است. لطفاً بعداً مجدداً تلاش کنید.'},
-            status=status.HTTP_429_TOO_MANY_REQUESTS,
-        )
-
-    UNIT_MAP = {
-        'KG': 'کیلوگرم',
-        'M': 'متر',
-        'SQM': 'متر مربع',
-        'PCS': 'عدد',
-    }
-
-    # هدرهای CSV
-    CSV_HEADERS = [
-        'پیمانکار', 'شماره قرارداد', 'موضوع قرارداد', 'رسته کاری',
-        'نام کالا', 'سایز', 'جنس', 'ضخامت', 'واحد',
-        'کل متریال تحویلی', 'مقدار کار تاییدشده', 'درصد پرتی (%)',
-        'پرتی مجاز', 'موازنه (انحراف)', 'وضعیت نهایی',
-    ]
-
-    def csv_generator():
-        """Generator یکایک ردیف‌ها را تولید و stream می‌کند."""
-        # BOM برای UTF-8 (جهت نمایش صحیح فارسی در اکسل)
-        yield '\ufeff'
-
-        # نوشتن هدر
-        pseudo_buffer = _Echo()
-        writer = csv.writer(pseudo_buffer)
-        yield writer.writerow(CSV_HEADERS)
-
-        # خواندن داده‌ها با server-side cursor
-        qs = GlobalMaterialBalance.objects.select_related(
-            'contractor', 'material', 'material__work_category'
-        ).order_by(
-            'contractor__first_name', 'contractor__last_name',
-            'material__name', 'contract_number', 'contract_subject'
-        ).values(
-            'contractor__first_name', 'contractor__last_name',
-            'material__name', 'material__size', 'material__material_type',
-            'material__thickness', 'material__unit', 'material__waste_percentage',
-            'material__work_category__name',
-            'contract_number', 'contract_subject',
-            'total_issued', 'approved_work', 'allowed_waste',
-            'balance', 'balance_label'
-        ).iterator(chunk_size=5000)
-
-        for row in qs:
-            first_name = row['contractor__first_name'] or ''
-            last_name = row['contractor__last_name'] or ''
-            full_name = f"{first_name} {last_name}".strip() or "—"
-
-            balance_val = row['balance']
-            if balance_val is not None:
-                balance_display = float(balance_val)
-            else:
-                balance_display = "در دست بررسی"
-
-            csv_row = [
-                full_name,
-                row['contract_number'] or "—",
-                row['contract_subject'] or "—",
-                row['material__work_category__name'] or "—",
-                row['material__name'],
-                row['material__size'] or "—",
-                row['material__material_type'] or "—",
-                row['material__thickness'] or "—",
-                UNIT_MAP.get(row['material__unit'], row['material__unit'] or "—"),
-                float(row['total_issued']),
-                float(row['approved_work']),
-                float(row['material__waste_percentage'] or 0),
-                float(row['allowed_waste']),
-                balance_display,
-                row['balance_label'],
-            ]
-            yield writer.writerow(csv_row)
-
-    response = StreamingHttpResponse(csv_generator(), content_type='text/csv; charset=utf-8')
-    response['Content-Disposition'] = 'attachment; filename="global_material_balance.csv"'
-    return response
-
-
-class _Echo:
-    """شیء کمکی برای csv.writer — متد write فقط مقدار را برمی‌گرداند."""
-    def write(self, value):
-        return value
+    return get_global_balance_csv_streaming_response()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -922,40 +764,20 @@ def live_material_inventory(request):
     if not material_id:
         return Response({'detail': 'شناسه متریال الزامی است.'}, status=400)
     
-    qs = WarehouseTransaction.objects.filter(material_id=material_id)
-    
-    total_in = qs.filter(transaction_type='IN').aggregate(t=Sum('quantity'))['t'] or 0
-    total_out = qs.filter(transaction_type='OUT').aggregate(t=Sum('quantity'))['t'] or 0
-    current_stock = total_in - total_out
-    
-    return Response({
-        'total_in': total_in,
-        'total_out': total_out,
-        'current_stock': current_stock
-    })
+    data = get_live_material_inventory_data(material_id)
+    return Response(data)
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def global_material_inventory(request):
     """لیست کامل متریال‌ها به همراه موجودی را برمی‌گرداند"""
-    from django.db.models import Sum, F, Q, Value, DecimalField
-    from django.db.models.functions import Coalesce
-    from .models import MaterialItem
+    materials = get_global_material_inventory_queryset()
     
-    # حاشیه نویسی موجودی کل با تجمیع تراکنش‌ها
-    materials = MaterialItem.objects.select_related('work_category').annotate(
-        total_in=Coalesce(
-            Sum('transactions__quantity', filter=Q(transactions__transaction_type='IN')),
-            Value(0, output_field=DecimalField())
-        ),
-        total_out=Coalesce(
-            Sum('transactions__quantity', filter=Q(transactions__transaction_type='OUT')),
-            Value(0, output_field=DecimalField())
-        )
-    )
+    paginator = StandardResultsSetPagination()
+    paginated_materials = paginator.paginate_queryset(materials, request)
     
     data = []
-    for mat in materials:
+    for mat in paginated_materials:
         current_stock = mat.total_in - mat.total_out
         data.append({
             'id': mat.id,
@@ -970,7 +792,64 @@ def global_material_inventory(request):
             'current_stock': current_stock,
         })
         
-    return Response(data)
+    return paginator.get_paginated_response(data)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def inbound_summary(request):
+    """لیست گروه‌بندی‌شده متریال‌های ورودی به همراه مجموع ورودی (برای Inbound Modal)"""
+    search_query = request.GET.get('search', '')
+    summary_qs = get_inbound_summary_queryset(search_query)
+    
+    paginator = StandardResultsSetPagination()
+    paginated_summary = paginator.paginate_queryset(summary_qs, request)
+    
+    from balance.models import MaterialItem
+    unit_choices = dict(MaterialItem.UNIT_CHOICES)
+    
+    data = []
+    for item in paginated_summary:
+        data.append({
+            'name': item['name'],
+            'unit': item['unit'],
+            'unit_display': unit_choices.get(item['unit'], item['unit']),
+            'total_in': item['total_in']
+        })
+        
+    return paginator.get_paginated_response(data)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def inbound_details(request):
+    """جزئیات یک متریال ورودی بر اساس نام و واحد"""
+    name = request.GET.get('name')
+    unit = request.GET.get('unit')
+    
+    if not name or not unit:
+        return Response({'detail': 'نام و واحد متریال الزامی است.'}, status=400)
+        
+    details_qs = get_inbound_details_queryset(name, unit)
+    
+    paginator = StandardResultsSetPagination()
+    paginated_details = paginator.paginate_queryset(details_qs, request)
+    
+    data = []
+    for mat in paginated_details:
+        data.append({
+            'id': mat.id,
+            'name': mat.name,
+            'size': mat.size,
+            'thickness': mat.thickness,
+            'material_type': mat.material_type,
+            'unit_display': mat.get_unit_display(),
+            'total_in': mat.total_in,
+            'total_out': mat.total_out,
+            'current_stock': mat.current_stock,
+        })
+        
+    return paginator.get_paginated_response(data)
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
@@ -981,15 +860,8 @@ def live_contractor_material_received(request):
     if not material_id or not contractor_id:
         return Response({'detail': 'شناسه متریال و پیمانکار الزامی است.'}, status=400)
     
-    total_received = WarehouseTransaction.objects.filter(
-        transaction_type='OUT',
-        material_id=material_id,
-        contractor_id=contractor_id
-    ).aggregate(t=Sum('quantity'))['t'] or 0
-    
-    return Response({
-        'total_received': total_received
-    })
+    data = get_live_contractor_material_received_data(material_id, contractor_id)
+    return Response(data)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1002,61 +874,8 @@ def system_notifications(request):
     لیست هشدارهای سیستم:
     - متریال‌های با موجودی بحرانی (کمتر از ۱۰ درصد کل ورودی)
     """
-    notifications = []
-
-    from django.db.models import Sum, Q, Value, DecimalField
-    from django.db.models.functions import Coalesce
-    from .models import MaterialItem
-
-    # دریافت کل متریال‌ها با محاسبات ورودی و خروجی
-    materials = MaterialItem.objects.select_related('work_category').annotate(
-        total_in=Coalesce(
-            Sum('transactions__quantity', filter=Q(transactions__transaction_type='IN')),
-            Value(0, output_field=DecimalField())
-        ),
-        total_out=Coalesce(
-            Sum('transactions__quantity', filter=Q(transactions__transaction_type='OUT')),
-            Value(0, output_field=DecimalField())
-        )
-    )
-
-    for mat in materials:
-        current_stock = mat.total_in - mat.total_out
-        
-        # فقط در صورتی که ورودی ثبت شده باشد
-        if mat.total_in > 0:
-            percentage_left = (current_stock / mat.total_in) * 100
-            
-            # اگر موجودی به زیر ۱۰ درصد کل ورودی رسید یا به اتمام رسید
-            if percentage_left < 10 or current_stock <= 0:
-                specs_list = [mat.size, mat.thickness, mat.material_type]
-                specs_str = " / ".join(filter(None, specs_list))
-                full_name = f"{mat.name} ({specs_str})" if specs_str else mat.name
-                
-                severity = 'critical' if current_stock <= 0 else 'warning'
-                title = f'موجودی رو به اتمام: {mat.name}'
-                
-                if current_stock <= 0:
-                    message = f'موجودی این کالا به اتمام رسیده است. ({full_name})'
-                else:
-                    message = f'تنها {percentage_left:.1f}٪ از این کالا در انبار باقی مانده است. ({full_name} — موجودی: {current_stock} از کل: {mat.total_in})'
-                
-                notifications.append({
-                    'type': 'LOW_STOCK',
-                    'severity': severity,
-                    'title': title,
-                    'message': message,
-                    'material_id': mat.id,
-                    'material_name': mat.name,
-                    'current_stock': float(current_stock),
-                    'total_in': float(mat.total_in),
-                    'percentage_left': float(percentage_left),
-                })
-
-    return Response({
-        'count': len(notifications),
-        'notifications': notifications,
-    })
+    data = get_system_notifications_data()
+    return Response(data)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1093,40 +912,7 @@ def contractor_outbound_summary(request):
     """
     تولید دیتای خروجی انبار به تفکیک پیمانکار، کالا و مشخصات فنی (سایز، جنس، ضخامت)
     """
-    from .models import WarehouseTransaction
-
-    # کوئری تجمیعی روی دیتابیس برای دریافت مجموع خروجی‌ها
-    qs = WarehouseTransaction.objects.filter(transaction_type='OUT') \
-        .values(
-            'contractor_id',
-            'contractor__first_name',
-            'contractor__last_name',
-            'material__name',
-            'material__size',
-            'material__material_type',
-            'material__thickness',
-            'material__unit',
-        ) \
-        .annotate(total_qty=Sum('quantity')) \
-        .order_by('contractor__first_name', 'contractor__last_name', 'material__name')
-
-    data = []
-    for item in qs:
-        first_name = item['contractor__first_name'] or ''
-        last_name = item['contractor__last_name'] or ''
-        full_name = f"{first_name} {last_name}".strip() or "پیمانکار ناشناس"
-        
-        data.append({
-            'contractor_id': item['contractor_id'],
-            'contractor_name': full_name,
-            'material_name': item['material__name'],
-            'size': item['material__size'] or '',
-            'material_type': item['material__material_type'] or '',
-            'thickness': item['material__thickness'] or '',
-            'unit': item['material__unit'] or '',
-            'total_qty': float(item['total_qty'] or 0),
-        })
-
+    data = get_contractor_outbound_summary_data()
     return Response(data)
 
 
@@ -1137,103 +923,12 @@ def technical_approval_summary(request):
     تولید دیتای تاییدیه‌های دفتر فنی به تفکیک پیمانکار، متریال، سایز، جنس و ضخامت،
     به همراه مقدار تحویلی (OUT transactions) و مقدار تایید شده (approvals).
     """
-    from .models import WarehouseTransaction, TechnicalOfficeApproval
-    from django.db.models import Sum
-
-    # ۱. تجمیع مقادیر تحویلی (خروجی انبار)
-    delivered_qs = WarehouseTransaction.objects.filter(transaction_type='OUT') \
-        .values(
-            'contractor_id',
-            'contractor__first_name',
-            'contractor__last_name',
-            'material__id',
-            'material__name',
-            'material__size',
-            'material__material_type',
-            'material__thickness',
-            'material__unit',
-            'material__waste_percentage',
-        ) \
-        .annotate(total_delivered=Sum('quantity'))
-
-    # ۲. تجمیع مقادیر تایید شده (دفتر فنی)
-    approved_qs = TechnicalOfficeApproval.objects.all() \
-        .values(
-            'contractor_id',
-            'contractor__first_name',
-            'contractor__last_name',
-            'material__id',
-            'material__name',
-            'material__size',
-            'material__material_type',
-            'material__thickness',
-            'material__unit',
-            'material__waste_percentage',
-        ) \
-        .annotate(total_approved=Sum('approved_quantity'))
-
-    # ادغام اطلاعات بر اساس کلید یکتا
-    merged = {}
-
-    for item in delivered_qs:
-        c_id = item['contractor_id']
-        m_id = item['material__id']
-        if not c_id or not m_id:
-            continue
-        first_name = item['contractor__first_name'] or ''
-        last_name = item['contractor__last_name'] or ''
-        full_name = f"{first_name} {last_name}".strip() or "پیمانکار ناشناس"
-        
-        key = (c_id, m_id, item['material__size'] or '', item['material__material_type'] or '', item['material__thickness'] or '', item['material__unit'] or '')
-        merged[key] = {
-            'contractor_id': c_id,
-            'contractor_name': full_name,
-            'material_id': m_id,
-            'material_name': item['material__name'],
-            'size': item['material__size'] or '',
-            'material_type': item['material__material_type'] or '',
-            'thickness': item['material__thickness'] or '',
-            'unit': item['material__unit'] or '',
-            'waste_percentage': float(item['material__waste_percentage'] or 0),
-            'total_delivered': float(item['total_delivered'] or 0),
-            'total_approved': 0.0,
-        }
-
-    for item in approved_qs:
-        c_id = item['contractor_id']
-        m_id = item['material__id']
-        if not c_id or not m_id:
-            continue
-        first_name = item['contractor__first_name'] or ''
-        last_name = item['contractor__last_name'] or ''
-        full_name = f"{first_name} {last_name}".strip() or "پیمانکار ناشناس"
-
-        key = (c_id, m_id, item['material__size'] or '', item['material__material_type'] or '', item['material__thickness'] or '', item['material__unit'] or '')
-        
-        if key in merged:
-            merged[key]['total_approved'] = float(item['total_approved'] or 0)
-        else:
-            merged[key] = {
-                'contractor_id': c_id,
-                'contractor_name': full_name,
-                'material_id': m_id,
-                'material_name': item['material__name'],
-                'size': item['material__size'] or '',
-                'material_type': item['material__material_type'] or '',
-                'thickness': item['material__thickness'] or '',
-                'unit': item['material__unit'] or '',
-                'waste_percentage': float(item['material__waste_percentage'] or 0),
-                'total_delivered': 0.0,
-                'total_approved': float(item['total_approved'] or 0),
-            }
-
-    result = list(merged.values())
-    result.sort(key=lambda x: (x['contractor_name'], x['material_name']))
-    return Response(result)
+    data = get_technical_approval_summary_details_data()
+    return Response(data)
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated, IsTechnicalOffice])
+@permission_classes([CanDownloadBalanceReport])
 def global_balance_rows(request):
     """
     دریافت ردیف‌های گزارش موازنه متریال کل کارگاه برای نمایش در داشبورد فرانت‌اند با پشتیبانی از فیلتر و صفحه‌بندی.
@@ -1278,10 +973,10 @@ def global_balance_rows(request):
 # داده‌های نموداری داشبورد (Charts API)
 # ─────────────────────────────────────────────────────────────────────────────
 @api_view(['GET'])
-@permission_classes([IsAuthenticated, IsTechnicalOffice])
+@permission_classes([CanDownloadBalanceReport])
 def dashboard_charts(request):
     """
-    API اختصاصی برای نمودارهای داشبورد.
+    API اختصاصی برای نمودارهای داشبورد (با قابلیت Caching و Invalidation).
     پارامترها:
         period: week | month | 3months | year | custom
         from_date, to_date: فقط وقتی period=custom (فرمت: YYYY-MM-DD شمسی)
@@ -1289,13 +984,6 @@ def dashboard_charts(request):
         material_id: فیلتر متریال
         unit: فیلتر واحد (KG, M, SQM, PCS)
     """
-    import jdatetime
-    from datetime import timedelta
-    from django.db.models import Q, F, Value, DecimalField, Case, When, Sum, Count
-    from django.db.models.functions import Coalesce
-    from collections import defaultdict
-
-    # ─── Parse Filters ──────────────────────────────────────────────
     period = request.GET.get('period', 'month')
     from_date_str = request.GET.get('from_date')
     to_date_str = request.GET.get('to_date')
@@ -1303,228 +991,24 @@ def dashboard_charts(request):
     material_id = request.GET.get('material_id')
     unit_filter = request.GET.get('unit')
 
-    # Calculate date range
-    today = jdatetime.date.today()
-    if period == 'week':
-        start_date = today - timedelta(days=7)
-    elif period == 'month':
-        start_date = today - timedelta(days=30)
-    elif period == '3months':
-        start_date = today - timedelta(days=90)
-    elif period == 'year':
-        start_date = today - timedelta(days=365)
-    elif period == 'custom' and from_date_str and to_date_str:
-        try:
-            parts = from_date_str.split('-')
-            start_date = jdatetime.date(int(parts[0]), int(parts[1]), int(parts[2]))
-            parts = to_date_str.split('-')
-            end_date = jdatetime.date(int(parts[0]), int(parts[1]), int(parts[2]))
-            today = end_date
-        except (ValueError, IndexError):
-            start_date = today - timedelta(days=30)
-    else:
-        start_date = today - timedelta(days=30)
+    from django.core.cache import cache
+    version = cache.get('dashboard_charts_version', 1)
+    cache_key = f"dashboard_charts_v{version}_{period}_{from_date_str}_{to_date_str}_{contractor_id}_{material_id}_{unit_filter}"
 
-    end_date = today
+    cached_data = cache.get(cache_key)
+    if cached_data is not None:
+        return Response(cached_data)
 
-    # ─── Base querysets with filters ────────────────────────────────
-    tx_qs = WarehouseTransaction.objects.filter(date__gte=start_date, date__lte=end_date)
-    approval_qs = TechnicalOfficeApproval.objects.filter(
-        approval_date__gte=start_date, approval_date__lte=end_date
+    data = get_dashboard_charts_data(
+        period=period,
+        from_date_str=from_date_str,
+        to_date_str=to_date_str,
+        contractor_id=contractor_id,
+        material_id=material_id,
+        unit_filter=unit_filter
     )
+    
+    cache.set(cache_key, data, timeout=300)
+    return Response(data)
 
-    if contractor_id:
-        tx_qs = tx_qs.filter(contractor_id=contractor_id)
-        approval_qs = approval_qs.filter(contractor_id=contractor_id)
-    if material_id:
-        tx_qs = tx_qs.filter(material_id=material_id)
-        approval_qs = approval_qs.filter(material_id=material_id)
-    if unit_filter:
-        tx_qs = tx_qs.filter(material__unit=unit_filter)
-        approval_qs = approval_qs.filter(material__unit=unit_filter)
-
-    # ─── 1. Time Trends ────────────────────────────────────────────
-    inbound_by_date = defaultdict(float)
-    outbound_by_date = defaultdict(float)
-    approved_by_date = defaultdict(float)
-
-    tx_trends = tx_qs.values('date').annotate(
-        inbound_total=Sum(Case(When(transaction_type='IN', then=F('quantity')), default=0, output_field=DecimalField())),
-        outbound_total=Sum(Case(When(transaction_type='OUT', then=F('quantity')), default=0, output_field=DecimalField()))
-    )
-    for row in tx_trends:
-        date_str = str(row['date'])
-        inbound_by_date[date_str] = float(row['inbound_total'] or 0)
-        outbound_by_date[date_str] = float(row['outbound_total'] or 0)
-
-    for ap in approval_qs.values('approval_date').annotate(total=Sum('approved_quantity')):
-        date_str = str(ap['approval_date'])
-        approved_by_date[date_str] += float(ap['total'])
-
-    # Merge all dates and sort
-    all_dates = sorted(set(
-        list(inbound_by_date.keys()) +
-        list(outbound_by_date.keys()) +
-        list(approved_by_date.keys())
-    ))
-
-    time_trends = {
-        'labels': all_dates,
-        'inbound': [round(inbound_by_date.get(d, 0), 2) for d in all_dates],
-        'outbound': [round(outbound_by_date.get(d, 0), 2) for d in all_dates],
-        'approved': [round(approved_by_date.get(d, 0), 2) for d in all_dates],
-    }
-
-    # ─── 2. Contractor Performance (filtered by period) ──
-    contractor_perf_qs = WarehouseTransaction.objects.filter(
-        transaction_type='OUT',
-        date__gte=start_date,
-        date__lte=end_date
-    )
-    contractor_appr_qs = TechnicalOfficeApproval.objects.filter(
-        approval_date__gte=start_date,
-        approval_date__lte=end_date
-    )
-
-    if unit_filter:
-        contractor_perf_qs = contractor_perf_qs.filter(material__unit=unit_filter)
-        contractor_appr_qs = contractor_appr_qs.filter(material__unit=unit_filter)
-    if material_id:
-        contractor_perf_qs = contractor_perf_qs.filter(material_id=material_id)
-        contractor_appr_qs = contractor_appr_qs.filter(material_id=material_id)
-
-    # Outbound per contractor
-    out_data = {}
-    for row in contractor_perf_qs.values(
-        'contractor_id',
-        'contractor__first_name',
-        'contractor__last_name'
-    ).annotate(total=Sum('quantity')):
-        cid = row['contractor_id']
-        out_data[cid] = {
-            'name': f"{row['contractor__first_name']} {row['contractor__last_name']}",
-            'outbound': float(row['total']),
-            'approved': 0.0,
-        }
-
-    # Approved per contractor
-    for row in contractor_appr_qs.values(
-        'contractor_id',
-        'contractor__first_name',
-        'contractor__last_name'
-    ).annotate(total=Sum('approved_quantity')):
-        cid = row['contractor_id']
-        if cid in out_data:
-            out_data[cid]['approved'] = float(row['total'])
-        else:
-            out_data[cid] = {
-                'name': f"{row['contractor__first_name']} {row['contractor__last_name']}",
-                'outbound': 0.0,
-                'approved': float(row['total']),
-            }
-
-    contractor_performance = []
-    for cid, vals in out_data.items():
-        vals['balance'] = round(vals['outbound'] - vals['approved'], 2)
-        contractor_performance.append(vals)
-    contractor_performance.sort(key=lambda x: x['outbound'], reverse=True)
-
-    # ─── 3. Material Distribution (filtered by period) ────────────────
-    mat_dist_qs = WarehouseTransaction.objects.filter(
-        transaction_type='OUT',
-        date__gte=start_date,
-        date__lte=end_date
-    )
-    if unit_filter:
-        mat_dist_qs = mat_dist_qs.filter(material__unit=unit_filter)
-    if contractor_id:
-        mat_dist_qs = mat_dist_qs.filter(contractor_id=contractor_id)
-
-    material_distribution = []
-    for row in mat_dist_qs.values(
-        'material__name', 'material__unit'
-    ).annotate(total=Sum('quantity')).order_by('-total'):
-        material_distribution.append({
-            'name': row['material__name'],
-            'value': float(row['total']),
-            'unit': row['material__unit'],
-        })
-
-    # ─── 4. Balance Status ─────────────────────────────────────────
-    from .models import GlobalMaterialBalance
-    balance_qs = GlobalMaterialBalance.objects.all()
-    if contractor_id:
-        balance_qs = balance_qs.filter(contractor_id=contractor_id)
-    if material_id:
-        balance_qs = balance_qs.filter(material_id=material_id)
-    if unit_filter:
-        balance_qs = balance_qs.filter(material__unit=unit_filter)
-
-    counts = balance_qs.aggregate(
-        debtor=Count(Case(When(balance_label__in=['بدهکار', 'مازاد دریافت'], then=Value(1)))),
-        creditor=Count(Case(When(balance_label__in=['بستانکار', 'کسری'], then=Value(1)))),
-        cleared=Count(Case(When(balance_label='تسویه', then=Value(1)))),
-        under_review=Count(Case(When(balance_label__in=['در حال بررسی', 'بدون تاییدیه'], then=Value(1)))),
-    )
-
-    balance_details = []
-    for row in balance_qs.values(
-        'contractor__first_name', 'contractor__last_name',
-        'material__name', 'balance', 'balance_label'
-    )[:50]:
-        balance_details.append({
-            'contractor': f"{row['contractor__first_name']} {row['contractor__last_name']}",
-            'material': row['material__name'],
-            'balance': float(row['balance'] or 0),
-            'label': row['balance_label'],
-        })
-
-    balance_status = {
-        'debtor': counts['debtor'],
-        'creditor': counts['creditor'],
-        'cleared': counts['cleared'],
-        'under_review': counts['under_review'],
-        'details': balance_details,
-    }
-
-    # ─── 5. Inventory Status ───────────────────────────────────────
-    inv_qs = MaterialItem.objects.all()
-    if unit_filter:
-        inv_qs = inv_qs.filter(unit=unit_filter)
-    if material_id:
-        inv_qs = inv_qs.filter(id=material_id)
-
-    inventory_status = []
-    for mat in inv_qs.filter(current_stock__gt=0).order_by('-current_stock')[:30]:
-        inventory_status.append({
-            'id': mat.id,
-            'name': str(mat),
-            'current_stock': float(mat.current_stock),
-            'threshold': float(mat.low_stock_threshold),
-            'unit': mat.unit,
-            'is_critical': mat.low_stock_threshold > 0 and mat.current_stock <= mat.low_stock_threshold,
-        })
-
-    # Also include critical items (below threshold) even if not in top 30
-    critical_ids = [item['id'] for item in inventory_status]
-    for mat in inv_qs.filter(
-        low_stock_threshold__gt=0,
-        current_stock__lte=F('low_stock_threshold')
-    ).exclude(id__in=critical_ids)[:10]:
-        inventory_status.append({
-            'id': mat.id,
-            'name': str(mat),
-            'current_stock': float(mat.current_stock),
-            'threshold': float(mat.low_stock_threshold),
-            'unit': mat.unit,
-            'is_critical': True,
-        })
-
-    return Response({
-        'time_trends': time_trends,
-        'contractor_performance': contractor_performance,
-        'material_distribution': material_distribution,
-        'balance_status': balance_status,
-        'inventory_status': inventory_status,
-    })
 

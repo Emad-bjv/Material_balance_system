@@ -2,7 +2,7 @@ from django.test.utils import CaptureQueriesContext
 from django.db import connection
 from rest_framework import status
 from balance.e2e_tests.helpers import E2EBaseTestCase
-from balance.models import WorkCategory, MaterialItem
+from balance.models import WorkCategory, MaterialItem, WarehouseTransaction, TechnicalOfficeApproval
 from decimal import Decimal
 
 class WorkCategoryOptimizationTests(E2EBaseTestCase):
@@ -68,6 +68,8 @@ class WorkCategoryOptimizationTests(E2EBaseTestCase):
     def test_work_category_serializer_zero_categories(self):
         self.get_auth_headers(self.tech_user)
         # Delete all categories
+        WarehouseTransaction.objects.all().delete()
+        TechnicalOfficeApproval.objects.all().delete()
         MaterialItem.objects.all().delete()
         WorkCategory.objects.all().delete()
         response = self.client.get('/api/categories/')

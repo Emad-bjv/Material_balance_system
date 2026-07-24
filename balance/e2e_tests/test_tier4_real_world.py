@@ -38,9 +38,12 @@ class RealWorldScenarioTests(E2EBaseTestCase):
             "transaction_type": "IN",
             "material": material_id,
             "quantity": "5000.00",
-            "date": "1402-05-15"
+            "date": "1402-05-15",
+            "bill_of_lading_image": DUMMY_IMAGE_BASE64
         }, format='json')
-        self.assertEqual(response_in.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response_in.status_code, status.HTTP_201_CREATED, response_in.data)
+        txn = WarehouseTransaction.objects.get(id=response_in.data['id'])
+        self.assertTrue(bool(txn.bill_of_lading_image))
         
         # 4. Outbound dispatch with image
         response_out = self.client.post('/api/transactions/', {
@@ -91,9 +94,9 @@ class RealWorldScenarioTests(E2EBaseTestCase):
     def test_scenario_concurrent_multi_contractor_billing_export(self):
         # Scenario 4 workflow
         self.get_auth_headers(self.tech_user)
-        r1 = self.client.get('/api/balance/download-global/')
+        r1 = self.client.post('/api/balance/download-global/')
         self.get_auth_headers(self.superuser)
-        r2 = self.client.get('/api/balance/download-global/')
+        r2 = self.client.post('/api/balance/download-global/')
         
         self.assertEqual(r1.status_code, status.HTTP_200_OK)
         self.assertEqual(r2.status_code, status.HTTP_200_OK)

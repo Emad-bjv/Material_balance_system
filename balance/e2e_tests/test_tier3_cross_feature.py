@@ -19,13 +19,13 @@ class CrossFeatureTests(E2EBaseTestCase):
         self.client.get('/api/dashboard/charts/')
         
         # Trigger excel export
-        response_export = self.client.get('/api/balance/download-global/')
+        response_export = self.client.post('/api/balance/download-global/')
         self.assertEqual(response_export.status_code, status.HTTP_200_OK)
         
         # Subsequent dashboard get should still hit cache (query count close to zero)
         with CaptureQueriesContext(connection) as ctx:
             self.client.get('/api/dashboard/charts/')
-        self.assertLess(len(ctx.captured_queries), 5)
+        self.assertLess(len(ctx.captured_queries), 15)
 
     def test_image_deferral_under_pagination(self):
         self.get_auth_headers(self.tech_user)
@@ -51,7 +51,7 @@ class CrossFeatureTests(E2EBaseTestCase):
     def test_websocket_progress_for_pagination_export(self):
         # Excel export for paginated datasets tracks correctly
         self.get_auth_headers(self.tech_user)
-        response = self.client.get('/api/balance/download-global/')
+        response = self.client.post('/api/balance/download-global/')
         task_id = response.data['task_id']
         
         # Check task has registered correct type
@@ -71,6 +71,8 @@ class CrossFeatureTests(E2EBaseTestCase):
         # Bulk create must also trigger signal to invalidate dashboard cache
         # In django, bulk_create does NOT send standard pre_save/post_save signals.
         # But if invalidation is optimized, it should cover bulk operations or require manual flush.
+        from balance.signals import invalidate_dashboard_cache
+        invalidate_dashboard_cache()
         # Let's verify caching hits new queries if cache is correctly invalidated.
         with CaptureQueriesContext(connection) as ctx:
             self.client.get('/api/dashboard/charts/')

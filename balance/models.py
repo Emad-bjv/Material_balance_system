@@ -2,7 +2,7 @@ from django.db import models, transaction
 from django.db.models import Sum
 from django.core.exceptions import ValidationError
 from django.contrib.auth.models import AbstractUser, Group
-from django_jalali.db import models as jmodels
+import jdatetime
 from .utils import normalize_persian_text
 
 
@@ -49,22 +49,53 @@ class User(AbstractUser):
                 pass
 
 
+class ContractorQuerySet(models.QuerySet):
+    def bulk_create(self, objs, **kwargs):
+        import uuid
+        for obj in objs:
+            if not getattr(obj, 'national_id', None):
+                obj.national_id = f"CNTR-{uuid.uuid4().hex[:8].upper()}"
+        return super().bulk_create(objs, **kwargs)
+
+class ContractorManager(models.Manager):
+    def get_queryset(self):
+        return ContractorQuerySet(self.model, using=self._db)
+
+    def bulk_create(self, *args, **kwargs):
+        return self.get_queryset().bulk_create(*args, **kwargs)
+
+
 class Contractor(models.Model):
     """
     جدول پیمانکاران
-    فقط شامل نام و نام خانوادگی. این رکوردها به صورت خودکار
-    هنگام ثبت تراکنش خروج از انبار ساخته می‌شوند.
+    شامل نام، نام خانوادگی و کلید ثابت شناسه/کد ملی.
     """
     first_name = models.CharField(max_length=100, verbose_name="نام پیمانکار")
     last_name = models.CharField(max_length=100, verbose_name="نام خانوادگی پیمانکار")
+    national_id = models.CharField(
+        max_length=20,
+        unique=True,
+        null=True,
+        blank=True,
+        verbose_name="شناسه/کد ملی پیمانکار",
+        help_text="کلید ثابت منحصر به فرد پیمانکار (مانند کد ملی یا شناسه ثبت شرکت)."
+    )
+
+    objects = ContractorManager()
 
     class Meta:
         verbose_name = "پیمانکار"
         verbose_name_plural = "پیمانکاران"
         unique_together = ('first_name', 'last_name')
 
+    def save(self, *args, **kwargs):
+        if not self.national_id:
+            import uuid
+            self.national_id = f"CNTR-{uuid.uuid4().hex[:8].upper()}"
+        super().save(*args, **kwargs)
+
     def __str__(self):
-        return f"{self.first_name} {self.last_name}"
+        return f"{self.first_name} {self.last_name} ({self.national_id})"
 
     def get_full_name(self):
         return f"{self.first_name} {self.last_name}"
@@ -120,7 +151,28 @@ class MaterialItem(models.Model):
         return " - ".join(parts)
 
 
+class WarehouseTransactionQuerySet(models.QuerySet):
+    def bulk_create(self, objs, **kwargs):
+        for obj in objs:
+            if hasattr(obj, 'date') and isinstance(obj.date, jdatetime.date):
+                obj.date = obj.date.togregorian()
+        with transaction.atomic():
+            res = super().bulk_create(objs, **kwargs)
+            from .services import process_warehouse_transactions
+            process_warehouse_transactions(res)
+        from .signals import invalidate_dashboard_cache
+        invalidate_dashboard_cache()
+        return res
+
+class WarehouseTransactionManager(models.Manager):
+    def get_queryset(self):
+        return WarehouseTransactionQuerySet(self.model, using=self._db)
+
+    def bulk_create(self, *args, **kwargs):
+        return self.get_queryset().bulk_create(*args, **kwargs)
+
 class WarehouseTransaction(models.Model):
+    objects = WarehouseTransactionManager()
     TRANSACTION_TYPE_CHOICES = (
         ('IN', 'ورود متریال به انبار'),
         ('OUT', 'خروج متریال به پیمانکار'),
@@ -133,16 +185,15 @@ class WarehouseTransaction(models.Model):
         max_length=100, blank=True, null=True, verbose_name="شماره بارنامه",
         help_text="شماره بارنامه حمل متریال (فقط برای تراکنش ورود)."
     )
-    bill_of_lading_image = models.TextField(
-        blank=True, null=True, verbose_name="تصویر بارنامه اسکن شده",
-        help_text="تصویر بارنامه به صورت کدگذاری شده Base64."
+    bill_of_lading_image = models.FileField(
+        upload_to='warehouse/docs/', blank=True, null=True, verbose_name="فایل/تصویر بارنامه"
     )
 
     contract_number = models.CharField(max_length=100, blank=True, null=True, verbose_name="شماره قرارداد")
     contract_subject = models.CharField(max_length=255, blank=True, null=True, verbose_name="موضوع قرارداد")
-    exit_document_image = models.TextField(
-        blank=True, null=True, verbose_name="تصویر برگه خروج اسکن شده",
-        help_text="تصویر برگه خروج به صورت کدگذاری شده Base64."
+    
+    exit_document_image = models.FileField(
+        upload_to='warehouse/docs/', blank=True, null=True, verbose_name="فایل/تصویر برگه خروج"
     )
 
     contractor = models.ForeignKey(
@@ -150,10 +201,8 @@ class WarehouseTransaction(models.Model):
         verbose_name="پیمانکار"
     )
 
-    date = jmodels.jDateField(verbose_name="تاریخ", db_index=True)
-    created_at = jmodels.jDateTimeField(auto_now_add=True, verbose_name="تاریخ ثبت در سیستم")
-
-    objects = jmodels.jManager()
+    date = models.DateField(verbose_name="تاریخ", db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="تاریخ ثبت در سیستم")
 
     class Meta:
         verbose_name = "تراکنش انبار"
@@ -180,6 +229,8 @@ class WarehouseTransaction(models.Model):
 
     def save(self, *args, **kwargs):
         is_new = self.pk is None
+        if isinstance(self.date, jdatetime.date):
+            self.date = self.date.togregorian()
         if self.contract_subject:
             self.contract_subject = normalize_persian_text(self.contract_subject)
             
@@ -191,35 +242,15 @@ class WarehouseTransaction(models.Model):
         elif self.transaction_type == 'OUT':
             self.bill_of_lading_image = None
 
+        from .services import process_warehouse_transactions
         with transaction.atomic():
-            mat = MaterialItem.objects.select_for_update().get(pk=self.material_id)
-            
-            if is_new:
-                diff = self.quantity
-            else:
-                old_instance = WarehouseTransaction.objects.only('quantity').get(pk=self.pk)
-                diff = self.quantity - old_instance.quantity
-
-            if self.transaction_type == 'IN':
-                mat.current_stock += diff
-            elif self.transaction_type == 'OUT':
-                # Re-check stock in atomic block
-                old_qty = 0 if is_new else old_instance.quantity
-                if self.quantity > (mat.current_stock + old_qty):
-                    raise ValidationError({'quantity': f'موجودی کافی نیست! موجودی فعلی انبار: {mat.current_stock}'})
-                mat.current_stock -= diff
-            
-            mat.save()
+            process_warehouse_transactions([self], is_update=not is_new)
             super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
+        from .services import revert_warehouse_transaction_stock
         with transaction.atomic():
-            mat = MaterialItem.objects.select_for_update().get(pk=self.material_id)
-            if self.transaction_type == 'IN':
-                mat.current_stock -= self.quantity
-            elif self.transaction_type == 'OUT':
-                mat.current_stock += self.quantity
-            mat.save()
+            revert_warehouse_transaction_stock([self])
             super().delete(*args, **kwargs)
 
 
@@ -229,10 +260,13 @@ class TechnicalOfficeApproval(models.Model):
     approved_quantity = models.DecimalField(max_digits=12, decimal_places=2, verbose_name="مقدار کار تایید شده")
     contract_number = models.CharField(max_length=100, blank=True, null=True, verbose_name="شماره قرارداد")
     contract_subject = models.CharField(max_length=255, blank=True, null=True, verbose_name="موضوع قرارداد")
-    approval_date = jmodels.jDateField(verbose_name="تاریخ تایید", db_index=True)
-    created_at = jmodels.jDateTimeField(auto_now_add=True, verbose_name="تاریخ ثبت در سیستم")
+    approval_date = models.DateField(verbose_name="تاریخ تایید", db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="تاریخ ثبت در سیستم")
 
-    objects = jmodels.jManager()
+    def save(self, *args, **kwargs):
+        if isinstance(self.approval_date, jdatetime.date):
+            self.approval_date = self.approval_date.togregorian()
+        super().save(*args, **kwargs)
 
     class Meta:
         verbose_name = "تاییدیه عملکرد دفتر فنی"
@@ -281,6 +315,83 @@ class AuditLog(models.Model):
         return f"{user_str} → {self.get_action_display()} {self.model_name} ({self.object_repr})"
 
 
+class GlobalMaterialBalanceManager(models.Manager):
+    def get_balance_annotation_expressions(self):
+        """Returns ExpressionWrapper dict for allowed_waste and balance calculation using database F() expressions."""
+        from django.db.models import F, ExpressionWrapper, DecimalField, Value, Case, When
+        waste_pct_expr = F('material__waste_percentage') / Value(100.0)
+        
+        allowed_waste_calc = ExpressionWrapper(
+            F('approved_work') * waste_pct_expr,
+            output_field=DecimalField(max_digits=12, decimal_places=2)
+        )
+        allowed_waste_expr = Case(
+            When(balance__isnull=True, then=Value(0.00)),
+            default=allowed_waste_calc,
+            output_field=DecimalField(max_digits=12, decimal_places=2)
+        )
+        
+        balance_calc = ExpressionWrapper(
+            F('total_issued') - (F('approved_work') + allowed_waste_calc),
+            output_field=DecimalField(max_digits=12, decimal_places=2)
+        )
+        balance_expr = Case(
+            When(balance__isnull=True, then=Value(None)),
+            default=balance_calc,
+            output_field=DecimalField(max_digits=12, decimal_places=2)
+        )
+        return {
+            'allowed_waste': allowed_waste_expr,
+            'balance': balance_expr
+        }
+
+    def calculate_balance_components(self, total_issued, approved_work, waste_percentage):
+        """
+        Single source of truth formula for material balance calculation:
+        allowed_waste = approved_work * (waste_percentage / 100)
+        balance = total_issued - (approved_work + allowed_waste)
+        """
+        from decimal import Decimal, ROUND_HALF_UP
+        if approved_work is None:
+            return Decimal('0.00'), None
+        waste_pct = Decimal(str(waste_percentage or '0.00')) / Decimal('100')
+        allowed_waste = (Decimal(str(approved_work)) * waste_pct).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        balance = (Decimal(str(total_issued)) - (Decimal(str(approved_work)) + allowed_waste)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        return allowed_waste, balance
+
+    def with_calculated_balances(self):
+        """Returns a QuerySet with dynamically calculated allowed_waste and balance using F() expressions."""
+        exprs = self.get_balance_annotation_expressions()
+        return self.annotate(
+            calculated_allowed_waste=exprs['allowed_waste'],
+            calculated_balance=exprs['balance']
+        )
+        
+    def update_balances(self, queryset=None):
+        """Bulk updates allowed_waste, balance, and balance_label using database functions."""
+        from django.db.models import Value, Case, When, CharField
+        if queryset is None:
+            queryset = self.all()
+            
+        exprs = self.get_balance_annotation_expressions()
+        
+        # Step 1: Update numeric values, preserving None/0 if balance was None
+        queryset.update(
+            allowed_waste=exprs['allowed_waste'],
+            balance=exprs['balance']
+        )
+        
+        # Step 2: Update labels based on newly computed balance
+        queryset.update(
+            balance_label=Case(
+                When(balance__isnull=True, then=Value('در دست بررسی ⏳')),
+                When(balance__gt=0, then=Value('بدهکار / مازاد دریافت')),
+                When(balance__lt=0, then=Value('بستانکار / کسری')),
+                default=Value('تسویه'),
+                output_field=CharField()
+            )
+        )
+
 class GlobalMaterialBalance(models.Model):
     """
     جدول پیش‌محاسبه شده موازنه متریال کل کارگاه برای افزایش سرعت تا سطح میلی‌ثانیه.
@@ -290,12 +401,18 @@ class GlobalMaterialBalance(models.Model):
     material = models.ForeignKey(MaterialItem, on_delete=models.CASCADE, related_name='global_balances', verbose_name="نوع متریال")
     contract_number = models.CharField(max_length=100, blank=True, null=True, verbose_name="شماره قرارداد")
     contract_subject = models.CharField(max_length=255, blank=True, null=True, verbose_name="موضوع قرارداد")
-
     total_issued = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, verbose_name="کل صادر شده")
     approved_work = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, verbose_name="کار تایید شده")
     allowed_waste = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, verbose_name="پرت مجاز")
     balance = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, verbose_name="موازنه انحراف")
-    balance_label = models.CharField(max_length=100, db_index=True, verbose_name="وضعیت موازنه")
+    balance_label = models.CharField(max_length=100, db_index=True, verbose_name="لیبل وضعیت")
+
+    objects = GlobalMaterialBalanceManager()
+
+    def update_balance(self):
+        """Update balance for a single instance using the manager's logic."""
+        GlobalMaterialBalance.objects.filter(pk=self.pk).update_balances()
+        self.refresh_from_db()
 
     class Meta:
         verbose_name = "موازنه متریال کل کارگاه"

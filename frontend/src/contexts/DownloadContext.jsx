@@ -267,7 +267,7 @@ export const DownloadProvider = ({ children }) => {
       const isAsync = task.type === 'global_excel' || task.type === 'global_pdf';
 
       if (isAsync) {
-        const response = await api.get(`${endpoint}?${params.toString()}`);
+        const response = await api.post(`${endpoint}?${params.toString()}`);
         const data = response.data;
         
         setExportTasks(prev => prev.map(t => t.id === task.id ? {

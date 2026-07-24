@@ -38,7 +38,7 @@ class ContractorSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Contractor
-        fields = ['id', 'first_name', 'last_name', 'full_name', 'transaction_count']
+        fields = ['id', 'national_id', 'first_name', 'last_name', 'full_name', 'transaction_count']
 
     def get_full_name(self, obj) -> str:
         return obj.get_full_name()
@@ -47,23 +47,47 @@ class ContractorSerializer(serializers.ModelSerializer):
 # ─────────────────────────────────────────────────────────────────────────────
 # ۲. سریالایزر رسته کاری (WorkCategory)
 # ─────────────────────────────────────────────────────────────────────────────
+import re
+
+def is_valid_base64(s):
+    # Base64 string validation pattern
+    pattern = re.compile(r'^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)?$')
+    return bool(pattern.match(s.replace('\n', '').replace('\r', '').strip()))
+
 class WorkCategorySerializer(serializers.ModelSerializer):
     materials_count = serializers.IntegerField(
         read_only=True,
         default=0
     )
+    # Lazy load or use StringRelatedField to prevent circular imports if needed, 
+    # but we can use serializers.SerializerMethodField to fetch materials
+    materials = serializers.SerializerMethodField()
 
     class Meta:
         model = WorkCategory
-        fields = ['id', 'name', 'description', 'materials_count']
+        fields = ['id', 'name', 'description', 'materials_count', 'materials']
+
+    def get_materials(self, obj):
+        # We fetch materials explicitly to fulfill the nested serialization requirement
+        # To avoid circular imports, we don't use MaterialItemSerializer directly here if it's below
+        materials = obj.materials.all()
+        return [
+            {
+                "id": m.id,
+                "name": m.name,
+                "size": m.size,
+                "material_type": m.material_type
+            } for m in materials
+        ]
 
     def validate_name(self, value: str) -> str:
-        qs = WorkCategory.objects.filter(name__iexact=value.strip())
+        value = value.replace('ي', 'ی').replace('ك', 'ک').strip()
+        qs = WorkCategory.objects.filter(name__iexact=value)
         if self.instance:
             qs = qs.exclude(pk=self.instance.pk)
         if qs.exists():
-            raise serializers.ValidationError("این رسته کاری قبلاً ثبت شده است.")
-        return value.strip()
+            raise serializers.ValidationError("این رسته کاری از قبل وجود دارد.")
+        return value
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -130,10 +154,81 @@ class MaterialItemMinimalSerializer(serializers.ModelSerializer):
 # ─────────────────────────────────────────────────────────────────────────────
 # ۴. سریالایزر تراکنش انبار (WarehouseTransaction)
 # ─────────────────────────────────────────────────────────────────────────────
+class Base64ImageField(serializers.FileField):
+    """
+    A Django REST framework field for handling file-uploads through raw post data.
+    It uses base64 for encoding and decoding the contents of the file.
+    """
+    def to_internal_value(self, data):
+        if isinstance(data, str):
+            if 'data:' in data and ';base64,' in data:
+                header, data = data.split(';base64,')
+            try:
+                import base64
+                import uuid
+                from django.core.files.base import ContentFile
+                decoded_file = base64.b64decode(data, validate=True)
+                file_name = str(uuid.uuid4())[:12] + ".png"
+                data = ContentFile(decoded_file, name=file_name)
+            except Exception:
+                raise serializers.ValidationError("فرمت تصویر نامعتبر است. فقط Base64 مجاز است.")
+        return super().to_internal_value(data)
+
+
+import datetime
+import jdatetime
+
+class JalaliDateField(serializers.DateField):
+    """
+    A DRF Serializer field that accepts Jalali (Solar) date strings (e.g. '1402-05-12' or '1402/05/12')
+    or standard Gregorian date strings/objects, converting them to standard datetime.date for ORM storage.
+    When serializing for JSON response, formats as Jalali string 'YYYY-MM-DD'.
+    """
+    def to_internal_value(self, data):
+        if isinstance(data, jdatetime.date):
+            return data.togregorian()
+        if isinstance(data, datetime.date):
+            return data
+        if isinstance(data, str):
+            data = data.strip()
+            if not data:
+                return None
+            import re
+            parts = [int(p) for p in re.split(r'[-/]', data) if p.isdigit()]
+            if len(parts) == 3:
+                if parts[0] > 1700:
+                    try:
+                        return datetime.date(parts[0], parts[1], parts[2])
+                    except ValueError:
+                        raise serializers.ValidationError("تاریخ میلادی نامعتبر است.")
+                else:
+                    try:
+                        return jdatetime.date(parts[0], parts[1], parts[2]).togregorian()
+                    except ValueError:
+                        raise serializers.ValidationError("تاریخ شمسی نامعتبر است.")
+        return super().to_internal_value(data)
+
+    def to_representation(self, value):
+        if value is None:
+            return None
+        if isinstance(value, datetime.date):
+            try:
+                j_date = jdatetime.date.fromgregorian(date=value)
+                return j_date.strftime('%Y-%m-%d')
+            except Exception:
+                return str(value)
+        if isinstance(value, jdatetime.date):
+            return value.strftime('%Y-%m-%d')
+        return str(value)
+
+
 class WarehouseTransactionSerializer(serializers.ModelSerializer):
     material_detail = MaterialItemSerializer(source='material', read_only=True)
     contractor_detail = ContractorSerializer(source='contractor', read_only=True)
     transaction_type_display = serializers.CharField(source='get_transaction_type_display', read_only=True)
+    bill_of_lading_image = Base64ImageField(required=False, allow_null=True)
+    exit_document_image = Base64ImageField(required=False, allow_null=True)
+    date = JalaliDateField()
 
     class Meta:
         model = WarehouseTransaction
@@ -154,14 +249,14 @@ class WarehouseTransactionSerializer(serializers.ModelSerializer):
 
         if txn_type == 'IN':
             img = data.get('bill_of_lading_image', getattr(self.instance, 'bill_of_lading_image', None))
-            if not img or not str(img).strip():
-                raise serializers.ValidationError({'bill_of_lading_image': 'اسکن تصویر بارنامه برای تراکنش ورود الزامی است.'})
+            if not img:
+                raise serializers.ValidationError({'bill_of_lading_image': 'برای ورود انبار تصویر بارنامه الزامی است.'})
         elif txn_type == 'OUT':
             if not data.get('contractor') and getattr(self.instance, 'contractor_id', None) is None:
-                raise serializers.ValidationError({'contractor': 'برای تراکنش خروج، پیمانکار الزامی است.'})
+                raise serializers.ValidationError({'contractor': 'برای خروج انبار پیمانکار الزامی است.'})
             img = data.get('exit_document_image', getattr(self.instance, 'exit_document_image', None))
-            if not img or not str(img).strip():
-                raise serializers.ValidationError({'exit_document_image': 'اسکن تصویر برگه خروج برای تراکنش خروج الزامی است.'})
+            if not img:
+                raise serializers.ValidationError({'exit_document_image': 'برای خروج انبار تصویر حواله الزامی است.'})
         return data
 
     def validate_quantity(self, value):
@@ -192,6 +287,7 @@ class TechnicalOfficeApprovalSerializer(serializers.ModelSerializer):
     material_detail   = MaterialItemMinimalSerializer(source='material', read_only=True)
     allowed_waste = serializers.SerializerMethodField()
     balance_note  = serializers.SerializerMethodField()
+    approval_date = JalaliDateField()
 
     class Meta:
         model = TechnicalOfficeApproval
@@ -208,7 +304,12 @@ class TechnicalOfficeApprovalSerializer(serializers.ModelSerializer):
 
     def get_allowed_waste(self, obj) -> str:
         try:
-            waste = obj.approved_quantity * (obj.material.waste_percentage / 100)
+            from .models import GlobalMaterialBalance
+            waste, _ = GlobalMaterialBalance.objects.calculate_balance_components(
+                total_issued=0,
+                approved_work=obj.approved_quantity,
+                waste_percentage=obj.material.waste_percentage
+            )
             return f"{waste:.2f} {obj.material.get_unit_display()}"
         except Exception:
             return "—"

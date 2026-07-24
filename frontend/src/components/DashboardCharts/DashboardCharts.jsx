@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import api from '../../services/api';
+import React, { useState, useMemo } from 'react';
+import { useDashboardCharts } from '../../hooks/apiHooks';
 import {
   AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell,
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
@@ -106,14 +106,10 @@ const PieTooltip = ({ active, payload }) => {
 /* ─── Main Component ─────────────────────────────────────────────── */
 const DashboardCharts = ({ contractors = [], materials = [] }) => {
   const [activeTab, setActiveTab] = useState('trends');
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
   const [period, setPeriod] = useState('month');
   const [contractorFilter, setContractorFilter] = useState('');
   const [materialFilter, setMaterialFilter] = useState('');
   const [unitFilter, setUnitFilter] = useState('');
-  const [lastRefresh, setLastRefresh] = useState(null);
-  const refreshTimerRef = useRef(null);
 
   // States for interactive features
   const [visibleSeries, setVisibleSeries] = useState({
@@ -123,36 +119,8 @@ const DashboardCharts = ({ contractors = [], materials = [] }) => {
   });
   const [showAllContractors, setShowAllContractors] = useState(false);
 
-  const fetchChartData = useCallback(async (showLoading = false) => {
-    if (showLoading) setLoading(true);
-    try {
-      const params = { period };
-      if (contractorFilter) params.contractor_id = contractorFilter;
-      if (materialFilter) params.material_id = materialFilter;
-      if (unitFilter) params.unit = unitFilter;
-
-      const response = await api.get('dashboard/charts/', { params });
-      setData(response.data);
-      setLastRefresh(new Date());
-    } catch (error) {
-      console.error('Error fetching chart data:', error);
-    } finally {
-      setLoading(false);
-    }
-  }, [period, contractorFilter, materialFilter, unitFilter]);
-
-  // Initial load and filter change
-  useEffect(() => {
-    fetchChartData(true);
-  }, [fetchChartData]);
-
-  // Auto-refresh
-  useEffect(() => {
-    refreshTimerRef.current = setInterval(() => {
-      fetchChartData(false);
-    }, AUTO_REFRESH_INTERVAL);
-    return () => clearInterval(refreshTimerRef.current);
-  }, [fetchChartData]);
+  const { data, isLoading: loading, dataUpdatedAt } = useDashboardCharts(period);
+  const lastRefresh = dataUpdatedAt ? new Date(dataUpdatedAt) : null;
 
   /* ─── Tab: Time Trends ──────────────────────────────────────── */
   const renderTimeTrends = () => {

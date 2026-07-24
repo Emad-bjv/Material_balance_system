@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useContext } from 'react';
-import api from '../../services/api';
+import React, { useState, useContext } from 'react';
 import { useToast } from '../../contexts/ToastContext';
+import { useCategories, useCreateCategory } from '../../hooks/apiHooks';
 import { SkeletonTable } from '../../components/Skeleton';
 import { AuthContext } from '../../contexts/AuthContext';
 import { toPersianDigits } from '../../utils/persianNumbers';
@@ -23,48 +23,29 @@ const MaterialsManager = () => {
   const { user } = useContext(AuthContext);
   const isReadOnly = user?.role === 'TECHNICAL' && !user?.is_superuser;
 
-  const [categories, setCategories] = useState([]);
-  
-  // Forms states
   const [catForm, setCatForm] = useState({ name: '', description: '' });
-  
-  const [loading, setLoading] = useState(false);
-  const { showToast } = useToast();
-  
   const [page, setPage] = useState(1);
-  const [totalCount, setTotalCount] = useState(0);
+  const { showToast } = useToast();
 
-  const fetchData = async () => {
-    setLoading(true);
-    try {
-      const catRes = await api.get(`categories/?page=${page}`);
-      if (catRes.data.results) {
-        setCategories(catRes.data.results);
-        setTotalCount(catRes.data.count);
-      } else {
-        setCategories(catRes.data);
-        setTotalCount(catRes.data.length);
-      }
-    } catch (err) {
-      console.error("Error fetching data", err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const { data: catRes, isLoading: loading } = useCategories(page);
+  const createCategoryMutation = useCreateCategory();
 
-  useEffect(() => {
-    fetchData();
-  }, [page]);
+  const categoriesList = catRes?.results || (Array.isArray(catRes) ? catRes : []);
+  const totalCount = catRes?.count || categoriesList.length;
 
   const handleCatSubmit = async (e) => {
     e.preventDefault();
+    if (!catForm.name) {
+      showToast('لطفاً نام رسته کاری را وارد کنید', 'error');
+      return;
+    }
     try {
-      await api.post('categories/', catForm);
+      await createCategoryMutation.mutateAsync(catForm);
+      showToast('رسته کاری با موفقیت افزوده شد', 'success');
       setCatForm({ name: '', description: '' });
-      showToast('رسته کاری با موفقیت ثبت شد', 'success');
-      fetchData();
     } catch (err) {
-      showToast('خطا در ثبت رسته کاری', 'error');
+      console.error("Error adding category", err);
+      showToast('خطا در افزودن رسته کاری', 'error');
     }
   };
 
@@ -113,7 +94,7 @@ const MaterialsManager = () => {
             <table className="table">
               <thead><tr><th>نام</th><th style={{ textAlign: 'center' }}>تعداد کالا</th></tr></thead>
               <tbody>
-                {categories.length === 0 ? (
+                {categoriesList.length === 0 ? (
                   <tr><td colSpan="2">
                     <div className="empty-state">
                       <div className="empty-state-icon">📁</div>
@@ -121,7 +102,7 @@ const MaterialsManager = () => {
                     </div>
                   </td></tr>
                 ) : (
-                  categories.map(c => (
+                  categoriesList.map(c => (
                     <tr key={c.id}>
                       <td style={{ fontWeight: 600 }}>{c.name}</td>
                       <td style={{ textAlign: 'center' }}>

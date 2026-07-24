@@ -15,35 +15,41 @@ from rest_framework.permissions import BasePermission, SAFE_METHODS
 # ─────────────────────────────────────────────────────────────────────────────
 # کلاس پایه مشترک: بررسی احراز هویت
 # ─────────────────────────────────────────────────────────────────────────────
-class _IsAuthenticatedWithRole(BasePermission):
+class BaseActiveUserPermission(BasePermission):
     """
-    کلاس پایه داخلی: مطمئن می‌شود کاربر لاگین کرده، فعال است
-    و فیلد role دارد. سایر کلاس‌ها از این ارث می‌برند.
+    کلاس پایه: مطمئن می‌شود کاربر لاگین کرده و فعال است.
+    سوپریوزر دسترسی کامل دارد.
+    زیرکلاس‌ها باید has_role_permission (و در صورت نیاز has_object_role_permission) را پیاده‌سازی کنند.
     """
-    required_role: str = ""  # زیرکلاس باید این را تنظیم کند
-    required_group: str = "" # زیرکلاس باید این را تنظیم کند
-
     def has_permission(self, request, view):
-        # کاربر باید لاگین کرده و فعال باشد
         if not request.user or not request.user.is_authenticated:
             return False
-        if not request.user.is_active:
+        if getattr(request.user, 'is_active', False) is False:
             return False
-        # سوپریوزر دسترسی کامل دارد
-        if request.user.is_superuser:
+        if getattr(request.user, 'is_superuser', False):
             return True
-            
-        # بررسی نقش و گروه
-        has_role = getattr(request.user, 'role', None) == self.required_role
-        has_group = request.user.groups.filter(name=self.required_group).exists() if self.required_group else False
-        
-        return has_role or has_group
+        return self.has_role_permission(request, view)
+
+    def has_role_permission(self, request, view):
+        return True
+
+    def has_object_permission(self, request, view, obj):
+        if not request.user or not request.user.is_authenticated:
+            return False
+        if getattr(request.user, 'is_active', False) is False:
+            return False
+        if getattr(request.user, 'is_superuser', False):
+            return True
+        return self.has_object_role_permission(request, view, obj)
+
+    def has_object_role_permission(self, request, view, obj):
+        return True
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # ۱. دفتر فنی (Technical Office)
 # ─────────────────────────────────────────────────────────────────────────────
-class IsTechnicalOffice(_IsAuthenticatedWithRole):
+class IsTechnicalOffice(BaseActiveUserPermission):
     """
     دسترسی کامل (CRUD) فقط برای کاربران با نقش 'دفتر فنی' (TECHNICAL).
 
@@ -59,14 +65,16 @@ class IsTechnicalOffice(_IsAuthenticatedWithRole):
         ✘ ثبت تراکنش انبار (وظیفه انباردار است)
     """
     message = "دسترسی محدود به اعضای دفتر فنی است."
-    required_role = "TECHNICAL"
-    required_group = "TECHNICAL_GROUP"
+
+    def has_role_permission(self, request, view):
+        role = getattr(request.user, 'role', None)
+        return role == 'TECHNICAL' or request.user.groups.filter(name='TECHNICAL_GROUP').exists()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # ۲. انباردار (Warehouse Keeper)
 # ─────────────────────────────────────────────────────────────────────────────
-class IsWarehouseKeeper(_IsAuthenticatedWithRole):
+class IsWarehouseKeeper(BaseActiveUserPermission):
     """
     دسترسی فقط برای کاربران با نقش 'انباردار' (WAREHOUSE).
 
@@ -80,10 +88,12 @@ class IsWarehouseKeeper(_IsAuthenticatedWithRole):
         ✘ تعریف رسته کاری، پیمانکار یا ویرایش متریال
     """
     message = "دسترسی محدود به انباردار است."
-    required_role = "WAREHOUSE"
-    required_group = "WAREHOUSE_GROUP"
 
-    def has_object_permission(self, request, view, obj):
+    def has_role_permission(self, request, view):
+        role = getattr(request.user, 'role', None)
+        return role == 'WAREHOUSE' or request.user.groups.filter(name='WAREHOUSE_GROUP').exists()
+
+    def has_object_role_permission(self, request, view, obj):
         """
         انباردار به هیچ‌وجه نباید به آبجکت‌های TechnicalOfficeApproval دسترسی داشته باشد.
         این بررسی در سطح آبجکت انجام می‌شود تا از دسترسی از طریق URL مستقیم هم جلوگیری شود.
@@ -97,7 +107,7 @@ class IsWarehouseKeeper(_IsAuthenticatedWithRole):
 # ─────────────────────────────────────────────────────────────────────────────
 # کلاس ترکیبی: دفتر فنی یا انباردار (برای endpoint های مشترک)
 # ─────────────────────────────────────────────────────────────────────────────
-class IsTechnicalOfficeOrWarehouse(BasePermission):
+class IsTechnicalOfficeOrWarehouse(BaseActiveUserPermission):
     """
     دسترسی به کاربرانی که یا دفتر فنی هستند یا انباردار.
 
@@ -106,14 +116,7 @@ class IsTechnicalOfficeOrWarehouse(BasePermission):
     """
     message = "دسترسی فقط برای دفتر فنی و انباردار مجاز است."
 
-    def has_permission(self, request, view):
-        if not request.user or not request.user.is_authenticated:
-            return False
-        if not request.user.is_active:
-            return False
-        if request.user.is_superuser:
-            return True
-
+    def has_role_permission(self, request, view):
         role = getattr(request.user, 'role', None)
         is_technical = role == 'TECHNICAL' or request.user.groups.filter(name='TECHNICAL_GROUP').exists()
         is_warehouse = role == 'WAREHOUSE' or request.user.groups.filter(name='WAREHOUSE_GROUP').exists()
@@ -132,7 +135,7 @@ class IsTechnicalOfficeOrWarehouse(BasePermission):
 # ─────────────────────────────────────────────────────────────────────────────
 # کلاس کمکی: فقط دفتر فنی یا سوپریوزر می‌توانند گزارش بالانس بگیرند
 # ─────────────────────────────────────────────────────────────────────────────
-class CanDownloadBalanceReport(BasePermission):
+class CanDownloadBalanceReport(BaseActiveUserPermission):
     """
     دسترسی دانلود گزارش بالانس متریال.
     فقط دفتر فنی (TECHNICAL) و سوپریوزر مجاز هستند.
@@ -142,52 +145,37 @@ class CanDownloadBalanceReport(BasePermission):
     """
     message = "دانلود گزارش بالانس فقط برای دفتر فنی مجاز است."
 
-    def has_permission(self, request, view):
-        if not request.user or not request.user.is_authenticated:
-            return False
-        if request.user.is_superuser:
-            return True
-        return getattr(request.user, 'role', None) == 'TECHNICAL' or request.user.groups.filter(name='TECHNICAL_GROUP').exists()
+    def has_role_permission(self, request, view):
+        role = getattr(request.user, 'role', None)
+        return role == 'TECHNICAL' or request.user.groups.filter(name='TECHNICAL_GROUP').exists()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # کلاس جدید: دسترسی دانلود لیست انبار برای انباردار
 # ─────────────────────────────────────────────────────────────────────────────
-class CanDownloadWarehouseReport(BasePermission):
+class CanDownloadWarehouseReport(BaseActiveUserPermission):
     """
     دسترسی دانلود لیست تراکنش‌های انبار.
     فقط انباردار (WAREHOUSE) و سوپریوزر مجاز هستند.
     """
     message = "دانلود گزارش انبار فقط برای انباردار مجاز است."
 
-    def has_permission(self, request, view):
-        if not request.user or not request.user.is_authenticated:
-            return False
-        if request.user.is_superuser:
-            return True
-        return getattr(request.user, 'role', None) == 'WAREHOUSE' or request.user.groups.filter(name='WAREHOUSE_GROUP').exists()
+    def has_role_permission(self, request, view):
+        role = getattr(request.user, 'role', None)
+        return role == 'WAREHOUSE' or request.user.groups.filter(name='WAREHOUSE_GROUP').exists()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # کلاس جدید: دفتر فنی فقط خواندن، سوپریوزر خواندن و نوشتن
 # ─────────────────────────────────────────────────────────────────────────────
-class IsTechnicalReadOnlyOrAdmin(BasePermission):
+class IsTechnicalReadOnlyOrAdmin(BaseActiveUserPermission):
     """
     دسترسی تغییرات فقط برای سوپریوزر/ادمین.
     کاربران با نقش 'TECHNICAL' (دفتر فنی) فقط دسترسی خواندن (SAFE_METHODS) دارند.
     """
     message = "ثبت یا تغییر این اطلاعات فقط توسط مدیر سیستم (Superuser) مجاز است."
 
-    def has_permission(self, request, view):
-        if not request.user or not request.user.is_authenticated:
-            return False
-        if not request.user.is_active:
-            return False
-            
-        # سوپریوزر دسترسی کامل دارد
-        if request.user.is_superuser:
-            return True
-            
+    def has_role_permission(self, request, view):
         role = getattr(request.user, 'role', None)
         is_technical = role == 'TECHNICAL' or request.user.groups.filter(name='TECHNICAL_GROUP').exists()
         

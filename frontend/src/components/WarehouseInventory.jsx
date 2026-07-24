@@ -1,10 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import api from '../services/api';
 import { SkeletonTable } from './Skeleton';
 import { formatPersianNumber } from '../utils/persianNumbers';
-import { useToast } from '../contexts/ToastContext';
 import { useDownloadManager } from '../contexts/DownloadContext';
+import { useWarehouseInventory } from '../hooks/apiHooks';
 
 const Icons = {
   download: <svg width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>,
@@ -16,36 +15,16 @@ const Icons = {
 const WarehouseInventory = ({ isModal = false, onClose }) => {
   const [searchParams] = useSearchParams();
   const searchVal = searchParams.get('search');
-  const [inventory, setInventory] = useState([]);
-  const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState(searchVal || '');
-  const { showToast } = useToast();
   const { triggerExport } = useDownloadManager();
 
-  useEffect(() => {
-    fetchInventory();
-  }, []);
+  const { data: inventory = [], isLoading: loading } = useWarehouseInventory();
 
   useEffect(() => {
     if (searchVal) {
       setSearchTerm(searchVal);
     }
   }, [searchVal]);
-
-  const fetchInventory = async () => {
-    try {
-      setLoading(true);
-      const response = await api.get('balance/inventory/');
-      // Sort by current stock desc
-      const sorted = response.data.sort((a, b) => b.current_stock - a.current_stock);
-      setInventory(sorted);
-    } catch (error) {
-      console.error('Error fetching inventory:', error);
-      showToast('خطا در دریافت موجودی انبار.', 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const downloadReport = () => {
     triggerExport('warehouse_excel', {}, 'خروجی اکسل موجودی انبار');

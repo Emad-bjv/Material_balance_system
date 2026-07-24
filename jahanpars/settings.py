@@ -99,6 +99,16 @@ CACHES = {
     }
 }
 
+# ─── Storage (MinIO) ────────────────────────────────────────────────────────
+DEFAULT_FILE_STORAGE = 'storages.backends.s3boto3.S3Boto3Storage'
+AWS_ACCESS_KEY_ID = env('MINIO_ACCESS_KEY', default='minioadmin')
+AWS_SECRET_ACCESS_KEY = env('MINIO_SECRET_KEY', default='minioadmin')
+AWS_STORAGE_BUCKET_NAME = env('MINIO_BUCKET_NAME', default='jahanpars-media')
+AWS_S3_ENDPOINT_URL = env('MINIO_ENDPOINT_URL', default='http://127.0.0.1:9000')
+AWS_S3_REGION_NAME = 'us-east-1'
+AWS_S3_FILE_OVERWRITE = False
+AWS_DEFAULT_ACL = 'public-read'
+
 
 # Database
 # https://docs.djangoproject.com/en/6.0/ref/settings/#databases
@@ -272,3 +282,4 @@ if MINIO_ENDPOINT and MINIO_ACCESS_KEY and MINIO_SECRET_KEY and MINIO_BUCKET:
         default_acl=None,
         file_overwrite=True,
     )
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
