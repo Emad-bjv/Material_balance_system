@@ -28,3 +28,20 @@ prof_stats
 .vscode/
 .idea/
 .gemini/
+
+
+# Local secrets, databases and generated files
+.env.*
+!.env.example
+*.sqlite3
+*.sqlite3-*
+*.db
+*.bak
+*.pkl
+*.log
+/media/
+/temp_*.txt
+/temp_old_dashboard.jsx
+.pytest_cache/
+.coverage
+htmlcov/
