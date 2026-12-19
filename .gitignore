@@ -36,3 +36,6 @@ prof_stats
 /temp_dashboard.txt
 /temp_diff.txt
 /temp_old_dashboard.jsx
+
+# Local AI development tooling
+.agents/
