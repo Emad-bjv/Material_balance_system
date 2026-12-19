@@ -28,3 +28,11 @@ prof_stats
 .vscode/
 .idea/
 .gemini/
+
+# Generated data and local scratch files
+*.bak
+*.log
+/media/
+/temp_dashboard.txt
+/temp_diff.txt
+/temp_old_dashboard.jsx
