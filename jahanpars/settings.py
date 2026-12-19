@@ -26,7 +26,7 @@ environ.Env.read_env(BASE_DIR / '.env')
 
 # Quick-start development settings - unsuitable for production
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = env('SECRET_KEY', default='django-insecure-cg74tv!!7ixcgjh!m(&)(w(a&qp-#c%c00ni3m-rv(r@kw3eq@')
+SECRET_KEY = env('SECRET_KEY')
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env('DEBUG')
@@ -101,8 +101,8 @@ CACHES = {
 
 # ─── Storage (MinIO) ────────────────────────────────────────────────────────
 DEFAULT_FILE_STORAGE = 'storages.backends.s3boto3.S3Boto3Storage'
-AWS_ACCESS_KEY_ID = env('MINIO_ACCESS_KEY', default='minioadmin')
-AWS_SECRET_ACCESS_KEY = env('MINIO_SECRET_KEY', default='minioadmin')
+AWS_ACCESS_KEY_ID = env('MINIO_ACCESS_KEY', default='')
+AWS_SECRET_ACCESS_KEY = env('MINIO_SECRET_KEY', default='')
 AWS_STORAGE_BUCKET_NAME = env('MINIO_BUCKET_NAME', default='jahanpars-media')
 AWS_S3_ENDPOINT_URL = env('MINIO_ENDPOINT_URL', default='http://127.0.0.1:9000')
 AWS_S3_REGION_NAME = 'us-east-1'
@@ -236,7 +236,11 @@ SESSION_SAVE_EVERY_REQUEST = True   # تجدید زمان session با هر در
 
 # ─── تنظیمات CORS ────────────────────────────────────────────────────────────
 # در محیط توسعه (برای اتصال به React SPA)
-CORS_ALLOW_ALL_ORIGINS = True
+CORS_ALLOW_ALL_ORIGINS = False
+CORS_ALLOWED_ORIGINS = env.list(
+    'CORS_ALLOWED_ORIGINS',
+    default=['http://localhost:3500', 'http://127.0.0.1:3500'] if DEBUG else [],
+)
 # اگر نیاز به احراز هویت با کوکی‌های سشن برای فرانت‌اند بود:
 # CORS_ALLOW_CREDENTIALS = True 
 

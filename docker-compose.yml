@@ -6,9 +6,9 @@ services:
     environment:
       POSTGRES_DB: jahanpars_db
       POSTGRES_USER: jahanpars
-      POSTGRES_PASSWORD: secret
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
-      - "54321:5432"
+      - "127.0.0.1:54321:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
 
@@ -17,18 +17,18 @@ services:
     container_name: jahanpars_redis
     restart: always
     ports:
-      - "7000:6379"
+      - "127.0.0.1:7000:6379"
 
   minio:
     image: minio/minio
     container_name: jahanpars_minio
     restart: always
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
     ports:
-      - "19000:9000"
-      - "19001:9001"
+      - "127.0.0.1:19000:9000"
+      - "127.0.0.1:19001:9001"
     volumes:
       - miniodata:/data
     command: server /data --console-address ":9001"
