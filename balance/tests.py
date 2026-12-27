@@ -599,8 +599,9 @@ class PermissionTests(TestCase):
 
     def test_can_download_warehouse_report(self):
         perm = CanDownloadWarehouseReport()
-        self.assertTrue(perm.has_permission(Mock(user=self.warehouse_user), None))
-        self.assertFalse(perm.has_permission(Mock(user=self.technical_user), None))
+        for actor in (self.warehouse_user, self.technical_user, self.superuser):
+            self.assertTrue(perm.has_permission(Mock(user=actor, method='GET'), None))
+        self.assertFalse(perm.has_permission(Mock(user=self.other_user, method='GET'), None))
 
     def test_is_technical_read_only_or_admin(self):
         perm = IsTechnicalReadOnlyOrAdmin()

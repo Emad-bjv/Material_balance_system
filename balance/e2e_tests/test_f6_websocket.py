@@ -14,13 +14,13 @@ class WebSocketE2ETests(TransactionTestCase):
         from django.contrib.auth import get_user_model
         from rest_framework_simplejwt.tokens import AccessToken
         User = get_user_model()
-        self.user = User.objects.create_user(username='ws_test_user', password='ws_password', email='ws@example.com')
+        self.user = User.objects.create_user(username='ws_test_user', role='TECHNICAL', password='ws_password', email='ws@example.com')
         token = AccessToken.for_user(self.user)
         self.token_str = str(token)
 
     # --- Tier 1: Feature Coverage (5 tests) ---
     async def test_websocket_connection_success(self):
-        task = await ExportTask.objects.acreate(status='PENDING', progress=0)
+        task = await ExportTask.objects.acreate(owner=self.user, status='PENDING', progress=0)
         communicator = WebsocketCommunicator(application, f"ws/tasks/{task.id}/?token={self.token_str}")
         connected, subprotocol = await communicator.connect()
         self.assertTrue(connected)
@@ -33,7 +33,7 @@ class WebSocketE2ETests(TransactionTestCase):
         self.assertFalse(connected)
 
     async def test_websocket_sends_progress_json(self):
-        task = await ExportTask.objects.acreate(status='PROCESSING', progress=25)
+        task = await ExportTask.objects.acreate(owner=self.user, status='PROCESSING', progress=25)
         communicator = WebsocketCommunicator(application, f"ws/tasks/{task.id}/?token={self.token_str}")
         connected, _ = await communicator.connect()
         self.assertTrue(connected)
@@ -59,7 +59,7 @@ class WebSocketE2ETests(TransactionTestCase):
         await communicator.disconnect()
 
     async def test_websocket_sends_success_status(self):
-        task = await ExportTask.objects.acreate(status='PROCESSING', progress=90)
+        task = await ExportTask.objects.acreate(owner=self.user, status='PROCESSING', progress=90)
         communicator = WebsocketCommunicator(application, f"ws/tasks/{task.id}/?token={self.token_str}")
         connected, _ = await communicator.connect()
         
@@ -84,7 +84,7 @@ class WebSocketE2ETests(TransactionTestCase):
         await communicator.disconnect()
 
     async def test_websocket_closes_on_completion(self):
-        task = await ExportTask.objects.acreate(status='PROCESSING', progress=90)
+        task = await ExportTask.objects.acreate(owner=self.user, status='PROCESSING', progress=90)
         communicator = WebsocketCommunicator(application, f"ws/tasks/{task.id}/?token={self.token_str}")
         connected, _ = await communicator.connect()
         
@@ -120,7 +120,7 @@ class WebSocketE2ETests(TransactionTestCase):
         self.assertFalse(connected)
 
     async def test_websocket_task_failure_broadcast(self):
-        task = await ExportTask.objects.acreate(status='PROCESSING', progress=10)
+        task = await ExportTask.objects.acreate(owner=self.user, status='PROCESSING', progress=10)
         communicator = WebsocketCommunicator(application, f"ws/tasks/{task.id}/?token={self.token_str}")
         connected, _ = await communicator.connect()
         
@@ -144,7 +144,7 @@ class WebSocketE2ETests(TransactionTestCase):
         await communicator.disconnect()
 
     async def test_websocket_multiple_listeners(self):
-        task = await ExportTask.objects.acreate(status='PROCESSING', progress=10)
+        task = await ExportTask.objects.acreate(owner=self.user, status='PROCESSING', progress=10)
         c1 = WebsocketCommunicator(application, f"ws/tasks/{task.id}/?token={self.token_str}")
         c2 = WebsocketCommunicator(application, f"ws/tasks/{task.id}/?token={self.token_str}")
         
@@ -175,7 +175,7 @@ class WebSocketE2ETests(TransactionTestCase):
         await c2.disconnect()
 
     async def test_websocket_connection_mid_task(self):
-        task = await ExportTask.objects.acreate(status='PROCESSING', progress=65)
+        task = await ExportTask.objects.acreate(owner=self.user, status='PROCESSING', progress=65)
         communicator = WebsocketCommunicator(application, f"ws/tasks/{task.id}/?token={self.token_str}")
         connected, _ = await communicator.connect()
         # Upon connection, should automatically push current status from DB
@@ -184,8 +184,17 @@ class WebSocketE2ETests(TransactionTestCase):
         await communicator.disconnect()
 
     async def test_websocket_inactive_task_cleanup(self):
-        task = await ExportTask.objects.acreate(status='FAILURE', progress=0)
+        task = await ExportTask.objects.acreate(owner=self.user, status='FAILURE', progress=0)
         communicator = WebsocketCommunicator(application, f"ws/tasks/{task.id}/?token={self.token_str}")
         connected, _ = await communicator.connect()
         # Since it is already in terminal failure state, connection must be closed immediately
         self.assertFalse(connected)
+
+    async def test_unrelated_task_is_not_subscribed(self):
+        from balance.models import User
+        colleague = await User.objects.acreate(username='second', role='TECHNICAL')
+        task = await ExportTask.objects.acreate(owner=colleague)
+        socket = WebsocketCommunicator(application, f"ws/tasks/{task.pk}/?token={self.token_str}")
+        connected, _ = await socket.connect()
+        self.assertFalse(connected)
+        await socket.disconnect()

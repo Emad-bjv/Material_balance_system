@@ -1,223 +1,126 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { AuthContext } from './AuthContext';
 import api from '../services/api';
 import { useToast } from './ToastContext';
 
 const DownloadContext = createContext(null);
 
+const active = task => ['PROCESSING', 'PENDING'].includes(task.status);
+const remote = task => !task.id.startsWith('local_');
+
 export const DownloadProvider = ({ children }) => {
+  const { user } = useContext(AuthContext);
+  return <UserDownloads key={user?.id || 'guest'} user={user}>{children}</UserDownloads>;
+};
+
+function TaskMonitor({ id, onUpdate }) {
+  const callback = useRef(onUpdate);
+  callback.current = onUpdate;
+  useEffect(() => {
+    let stopped = false;
+    let socket;
+    let polling = false;
+    const publish = data => {
+      if (!stopped) callback.current(id, data);
+    };
+    const poll = async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        const res = await api.get('balance/export-status/' + id + '/');
+        publish(res.data);
+      } catch (err) {
+        if ([403, 404].includes(err.response?.status)) {
+          publish({ status: 'FAILURE', error_message: 'گزارش در دسترس نیست.' });
+        }
+      } finally {
+        polling = false;
+      }
+    };
+    const url = new URL(api.defaults.baseURL, window.location.origin);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.pathname = url.pathname.replace(/\/api\/?$/, '') + '/ws/tasks/' + id + '/';
+    url.searchParams.set('token', localStorage.getItem('access_token') || '');
+    try {
+      socket = new WebSocket(url);
+      socket.onmessage = event => publish(JSON.parse(event.data));
+      socket.onclose = () => { if (!stopped) poll(); };
+    } catch {
+      // HTTP polling below also works without WebSocket support.
+    }
+    poll();
+    const interval = setInterval(poll, 5000);
+    return () => {
+      stopped = true;
+      clearInterval(interval);
+      socket?.close();
+    };
+  }, [id]);
+  return null;
+}
+
+const UserDownloads = ({ children, user }) => {
   const { showToast } = useToast();
+  const storageKey = 'download-manager-tasks:' + user?.id;
   const [exportTasks, setExportTasks] = useState(() => {
     try {
-      const saved = localStorage.getItem('download-manager-tasks');
-      return saved ? JSON.parse(saved) : [];
-    } catch (e) {
+      const items = JSON.parse(localStorage.getItem(storageKey) || '[]');
+      return items.filter(remote);
+    } catch {
       return [];
     }
   });
+  const started = useRef(new Set());
+  const fetched = useRef(new Set());
 
-  const exportTasksRef = useRef([]);
-  const socketsRef = useRef({});
   useEffect(() => {
-    exportTasksRef.current = exportTasks;
-    localStorage.setItem('download-manager-tasks', JSON.stringify(exportTasks));
-  }, [exportTasks]);
+    localStorage.removeItem('download-manager-tasks');
+    if (user) localStorage.setItem(storageKey, JSON.stringify(exportTasks.filter(remote)));
+  }, [storageKey, exportTasks, user]);
 
-  // Fetch active tasks from backend on mount and merge them
   useEffect(() => {
-    const fetchActiveTasks = async () => {
-      try {
-        const response = await api.get('balance/active-tasks/');
-        const activeTasks = response.data; // List of active tasks from Celery
-        
-        setExportTasks(prev => {
-          // Keep completed/failed tasks from local storage
-          const nonActiveLocal = prev.filter(t => t.status !== 'PENDING' && t.status !== 'PROCESSING' && t.status !== 'QUEUED');
-          
-          // Map backend active tasks
-          const activeMapped = activeTasks.map(at => {
-            const localMatch = prev.find(lt => lt.id === at.task_id);
-            let name = localMatch ? localMatch.name : 'گزارش خروجی';
-            
-            // Try to extract name from backend task description / error_message JSON
-            if (at.error_message) {
-              try {
-                const meta = JSON.parse(at.error_message);
-                if (meta.name) name = meta.name;
-              } catch (e) {
-                // Not JSON
-              }
-            }
-            
-            return {
-              id: at.task_id,
-              status: at.status,
-              progress: at.progress || 0,
-              eta: at.eta || 0,
-              type: at.type,
-              file_url: at.file_url,
-              error_message: at.error_message,
-              name: name,
-              created_at: at.created_at || new Date().toISOString()
-            };
-          });
+    if (!user?.is_superuser && user?.role !== 'TECHNICAL') return;
+    api.get('balance/active-tasks/').then(({ data }) => {
+      setExportTasks(prev => [...prev, ...data.filter(row => !prev.some(t => t.id === row.task_id))
+        .map(row => ({
+          ...row, id: row.task_id, type: 'global_' + row.type,
+          name: getReportDisplayName('global_' + row.type), downloaded: !row.is_owner,
+        }))]);
+    }).catch(() => showToast('بازیابی گزارش‌ها انجام نشد.', 'error'));
+  }, [user]);
 
-          // Merge them
-          const queuedLocal = prev.filter(t => t.status === 'QUEUED');
-          
-          return [...activeMapped, ...queuedLocal, ...nonActiveLocal];
-        });
-      } catch (e) {
-        console.error('Error fetching active tasks', e);
-      }
-    };
-
-    fetchActiveTasks();
-  }, []);
-
-  const reconnectAttemptsRef = useRef({});
-  const pollingIntervalsRef = useRef({});
-
-  const startHttpPolling = (taskId) => {
-    if (pollingIntervalsRef.current[taskId]) return;
-    pollingIntervalsRef.current[taskId] = setInterval(async () => {
-      try {
-        const res = await api.get(`balance/export-status/${taskId}/`);
-        const data = res.data;
-        setExportTasks(prev => {
-          const idx = prev.findIndex(t => t.id === taskId);
-          if (idx === -1) return prev;
-          const currentItem = prev[idx];
-          if (data.status === 'SUCCESS' && currentItem.status !== 'SUCCESS' && !currentItem.downloaded) {
-            const link = document.createElement('a');
-            link.href = data.file_url;
-            link.setAttribute('download', '');
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-            showToast(`${currentItem.name} با موفقیت دانلود شد.`, 'success');
-            clearInterval(pollingIntervalsRef.current[taskId]);
-            delete pollingIntervalsRef.current[taskId];
-            const updated = [...prev];
-            updated[idx] = { ...currentItem, status: 'SUCCESS', progress: 100, file_url: data.file_url, downloaded: true };
-            return updated;
-          }
-          if (data.status === 'FAILURE' && currentItem.status !== 'FAILURE') {
-            clearInterval(pollingIntervalsRef.current[taskId]);
-            delete pollingIntervalsRef.current[taskId];
-            const updated = [...prev];
-            updated[idx] = { ...currentItem, status: 'FAILURE', progress: 0, error_message: data.error_message };
-            return updated;
-          }
-          const updated = [...prev];
-          updated[idx] = { ...currentItem, status: data.status, progress: data.progress || currentItem.progress, eta: data.eta, phase: data.phase };
-          return updated;
-        });
-      } catch (e) { /* silent */ }
-    }, 3000);
+  const updateTask = (id, data) => {
+    setExportTasks(prev => prev.map(t => {
+      if (t.id !== id || !active(t)) return t;
+      if (data.status === 'PENDING' && t.status === 'PROCESSING') return t;
+      return { ...t, ...data };
+    }));
   };
 
-  // WebSocket logic for running tasks
+  const downloadFile = async task => {
+    try {
+      const { data } = await api.get('balance/export-status/' + task.id + '/file/', { responseType: 'blob' });
+      const url = URL.createObjectURL(data);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'balance-' + task.id + (task.type === 'global_pdf' ? '.pdf' : '.xlsx');
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      showToast('دریافت فایل انجام نشد. دوباره تلاش کنید.', 'error');
+    }
+  };
+
   useEffect(() => {
-    const runningTasks = exportTasks.filter(t => t.status === 'PENDING' || t.status === 'PROCESSING');
-    
-    const runningTaskIds = new Set(runningTasks.map(t => t.id));
-    Object.keys(socketsRef.current).forEach(id => {
-      if (!runningTaskIds.has(id)) {
-        socketsRef.current[id].close();
-        delete socketsRef.current[id];
-        delete reconnectAttemptsRef.current[id];
-        if (pollingIntervalsRef.current[id]) {
-          clearInterval(pollingIntervalsRef.current[id]);
-          delete pollingIntervalsRef.current[id];
-        }
-      }
-    });
-
-    if (runningTasks.length === 0) return;
-
-    const API_BASE = import.meta.env.VITE_API_BASE_URL || `http://${window.location.hostname}:8000/api/`;
-    const wsBaseUrl = API_BASE.replace('http://', 'ws://').replace('https://', 'wss://').replace('/api/', '/ws/');
-
-    const connectWs = (task) => {
-      if (socketsRef.current[task.id]) return;
-
-      const token = localStorage.getItem('access_token');
-      const wsUrl = `${wsBaseUrl}tasks/${task.id}/?token=${token || ''}`;
-      const socket = new WebSocket(wsUrl);
-      socketsRef.current[task.id] = socket;
-
-      socket.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          reconnectAttemptsRef.current[task.id] = 0;
-          setExportTasks(prev => {
-            const idx = prev.findIndex(t => t.id === task.id);
-            if (idx === -1) return prev;
-            
-            const currentItem = prev[idx];
-            let newStatus = data.status || currentItem.status;
-            let newProgress = data.progress !== undefined ? data.progress : currentItem.progress;
-            let fileUrl = data.file_url || currentItem.file_url;
-            let errorMsg = data.error_message || currentItem.error_message;
-            let eta = data.eta !== undefined ? data.eta : currentItem.eta;
-            let phase = data.phase || currentItem.phase;
-
-            if (data.status === 'SUCCESS' && currentItem.status !== 'SUCCESS' && !currentItem.downloaded) {
-              const link = document.createElement('a');
-              link.href = fileUrl;
-              link.setAttribute('download', '');
-              document.body.appendChild(link);
-              link.click();
-              link.remove();
-              showToast(`${currentItem.name} با موفقیت دانلود شد.`, 'success');
-              const updated = [...prev];
-              updated[idx] = { ...currentItem, status: 'SUCCESS', progress: 100, file_url: fileUrl, downloaded: true, phase: 'تکمیل شد' };
-              return updated;
-            } else if (data.status === 'FAILURE' && currentItem.status !== 'FAILURE') {
-              showToast(`خطا در تولید فایل ${currentItem.name}: ${errorMsg}`, 'error');
-              const updated = [...prev];
-              updated[idx] = { ...currentItem, status: 'FAILURE', progress: 0, error_message: errorMsg };
-              return updated;
-            }
-
-            const updated = [...prev];
-            updated[idx] = { ...currentItem, status: newStatus, progress: newProgress, file_url: fileUrl, error_message: errorMsg, eta, phase };
-            return updated;
-          });
-        } catch (err) {
-          console.error("Error parsing websocket message", err);
-        }
-      };
-
-      socket.onclose = () => {
-        delete socketsRef.current[task.id];
-        const attempts = (reconnectAttemptsRef.current[task.id] || 0) + 1;
-        reconnectAttemptsRef.current[task.id] = attempts;
-        
-        const currentTask = exportTasksRef.current.find(t => t.id === task.id);
-        if (!currentTask || currentTask.status === 'SUCCESS' || currentTask.status === 'FAILURE' || currentTask.status === 'CANCELLED') return;
-
-        if (attempts <= 5) {
-          const delay = Math.min(1000 * Math.pow(2, attempts - 1), 8000);
-          setTimeout(() => connectWs(task), delay);
-        } else {
-          startHttpPolling(task.id);
-        }
-      };
-
-      socket.onerror = () => {};
-    };
-
-    runningTasks.forEach(task => connectWs(task));
+    for (const task of exportTasks) {
+      if (!remote(task) || task.status !== 'SUCCESS' || task.downloaded || fetched.current.has(task.id)) continue;
+      fetched.current.add(task.id);
+      setExportTasks(prev => prev.map(t => t.id === task.id ? { ...t, downloaded: true } : t));
+      downloadFile(task);
+    }
   }, [exportTasks]);
-
-  // Clean up all connections on unmount
-  useEffect(() => {
-    return () => {
-      Object.values(socketsRef.current).forEach(s => s.close());
-      Object.values(pollingIntervalsRef.current).forEach(id => clearInterval(id));
-    };
-  }, []);
 
   // Queue scheduler logic
   useEffect(() => {
@@ -226,6 +129,8 @@ export const DownloadProvider = ({ children }) => {
     
     if (runningTasks.length === 0 && queuedTasks.length > 0) {
       const nextTask = queuedTasks[0];
+      if (started.current.has(nextTask.id)) return;
+      started.current.add(nextTask.id);
       startQueuedTask(nextTask);
     }
   }, [exportTasks]);
@@ -314,7 +219,7 @@ export const DownloadProvider = ({ children }) => {
       setExportTasks(prev => prev.map(t => t.id === task.id ? {
         ...t,
         status: 'FAILURE',
-        error_message: 'خطا در شروع دانلود'
+        error_message: err.response?.data?.detail || 'خطا در شروع دانلود'
       } : t));
     }
   };
@@ -345,33 +250,24 @@ export const DownloadProvider = ({ children }) => {
     setExportTasks(prev => [newTask, ...prev]);
   };
 
-  const handlePauseTask = async (task) => {
-    try {
-      await api.post(`balance/export-status/${task.id}/cancel/`);
-      setExportTasks(prev => prev.map(t => t.id === task.id ? { ...t, status: 'PAUSED' } : t));
-      showToast('دانلود متوقف شد.', 'info');
-    } catch (err) {
-      console.error('Error pausing task', err);
-      showToast('خطا در توقف دانلود', 'error');
-    }
+  const handleResumeTask = task => {
+    triggerExport(task.type, {}, task.name);
+    handleClearCompletedTask(task.id);
   };
 
-  const handleResumeTask = async (task) => {
-    setExportTasks(prev => prev.filter(t => t.id !== task.id));
-    const options = { ...task.options, resume_from: task.id };
-    triggerExport(task.type, options, task.name);
-  };
-
-  const handleCancelTask = async (task) => {
+  const handleCancelTask = async task => {
     try {
-      if (!task.id.startsWith('local_')) {
-        await api.post(`balance/export-status/${task.id}/cancel/`);
+      if (remote(task)) {
+        const { data } = await api.post('balance/export-status/' + task.id + '/cancel/');
+        if (data.status !== 'CANCELLED') {
+          showToast('وضعیت گزارش تغییر کرده است.', 'info');
+          return;
+        }
       }
-      setExportTasks(prev => prev.map(t => t.id === task.id ? { ...t, status: 'CANCELLED', progress: 0, eta: 0 } : t));
-      showToast('دانلود لغو شد.', 'info');
-    } catch (err) {
-      console.error('Error cancelling task', err);
-      showToast('خطا در لغو دانلود', 'error');
+      setExportTasks(prev => prev.map(t => t.id === task.id
+        ? { ...t, status: 'CANCELLED', progress: 0, eta: 0 } : t));
+    } catch {
+      showToast('لغو گزارش انجام نشد.', 'error');
     }
   };
 
@@ -385,12 +281,14 @@ export const DownloadProvider = ({ children }) => {
     <DownloadContext.Provider value={{
       exportTasks,
       triggerExport,
-      handlePauseTask,
+      downloadFile,
       handleResumeTask,
       handleCancelTask,
       handleClearCompletedTask,
       activeCount
     }}>
+      {exportTasks.filter(task => remote(task) && active(task)).map(task =>
+        <TaskMonitor key={task.id} id={task.id} onUpdate={updateTask} />)}
       {children}
     </DownloadContext.Provider>
   );

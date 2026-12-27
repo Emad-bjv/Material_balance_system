@@ -22,7 +22,7 @@ class TaskProgressConsumer(AsyncWebsocketConsumer):
             except Exception as e:
                 user = None
 
-        if not user or user.is_anonymous:
+        if not user or user.is_anonymous or not user.is_active:
             await self.close()
             return
 
@@ -30,9 +30,13 @@ class TaskProgressConsumer(AsyncWebsocketConsumer):
         
         # Validate task exists and is not in terminal state
         from balance.models import ExportTask
+        from .permissions import CanDownloadBalanceReport
+        if not await database_sync_to_async(CanDownloadBalanceReport.allowed)(user):
+            await self.close()
+            return
         try:
-            task = await database_sync_to_async(ExportTask.objects.get)(id=self.task_id)
-            if task.status in ['SUCCESS', 'FAILURE']:
+            task = await database_sync_to_async(ExportTask.visible_to(user).get)(id=self.task_id)
+            if task.status in ['SUCCESS', 'FAILURE', 'CANCELLED']:
                 await self.close()
                 return
         except ExportTask.DoesNotExist:

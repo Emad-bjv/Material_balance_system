@@ -49,11 +49,6 @@ class ContractorSerializer(serializers.ModelSerializer):
 # ─────────────────────────────────────────────────────────────────────────────
 import re
 
-def is_valid_base64(s):
-    # Base64 string validation pattern
-    pattern = re.compile(r'^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)?$')
-    return bool(pattern.match(s.replace('\n', '').replace('\r', '').strip()))
-
 class WorkCategorySerializer(serializers.ModelSerializer):
     materials_count = serializers.IntegerField(
         read_only=True,
@@ -106,35 +101,35 @@ class MaterialItemSerializer(serializers.ModelSerializer):
             'low_stock_threshold',
         ]
 
+    def validate_low_stock_threshold(self, value):
+        if value < 0:
+            raise serializers.ValidationError("آستانه موجودی نمی‌تواند منفی باشد.")
+        return value
+
     def validate_waste_percentage(self, value):
         if value < 0 or value > 100:
             raise serializers.ValidationError("درصد پرتی باید عددی بین ۰ تا ۱۰۰ باشد.")
         return value
 
+    def matching_items(self, data):
+        from django.db.models import Q
+
+        def value(field):
+            return data.get(field, getattr(self.instance, field, None))
+
+        query = Q(name__iexact=value('name'), work_category=value('work_category'), unit=value('unit'))
+        for field in ('material_type', 'size', 'thickness'):
+            text = value(field) or ''
+            query &= (Q(**{field + '__iexact': text}) if text else
+                      Q(**{field: ''}) | Q(**{field + '__isnull': True}))
+        return MaterialItem.objects.filter(query).order_by('pk')
+
     def validate(self, data):
-        # Only validate duplicate constraints if we are updating (self.instance is not None).
-        # For creation, the ViewSet handles the "get or create" flow.
-        if self.instance:
-            name = data.get('name', self.instance.name).strip()
-            work_category = data.get('work_category', self.instance.work_category)
-            material_type = data.get('material_type', self.instance.material_type or '').strip()
-            size = data.get('size', self.instance.size or '').strip()
-            thickness = data.get('thickness', self.instance.thickness or '').strip()
-            unit = data.get('unit', self.instance.unit).strip()
-
-            qs = MaterialItem.objects.filter(
-                name__iexact=name,
-                work_category=work_category,
-                material_type__iexact=material_type,
-                size__iexact=size,
-                thickness__iexact=thickness,
-                unit=unit
-            ).exclude(pk=self.instance.pk)
-
-            if qs.exists():
-                raise serializers.ValidationError(
-                    "این متریال با مشخصات وارد شده (نام، رسته، جنس، سایز، ضخامت و واحد) قبلاً در سیستم ثبت شده است."
-                )
+        for field in ('material_type', 'size', 'thickness'):
+            if field in data:
+                data[field] = data[field] or None
+        if self.instance and self.matching_items(data).exclude(pk=self.instance.pk).exists():
+            raise serializers.ValidationError("این کالا با همین مشخصات قبلاً ثبت شده است.")
         return data
 
 
@@ -155,28 +150,51 @@ class MaterialItemMinimalSerializer(serializers.ModelSerializer):
 # ۴. سریالایزر تراکنش انبار (WarehouseTransaction)
 # ─────────────────────────────────────────────────────────────────────────────
 class Base64ImageField(serializers.FileField):
-    """
-    A Django REST framework field for handling file-uploads through raw post data.
-    It uses base64 for encoding and decoding the contents of the file.
-    """
+    """Validate both scanner data URLs and multipart uploads using decoded content."""
+    max_bytes = 5 * 1024 * 1024
+    formats = {'JPEG': 'jpg', 'PNG': 'png', 'WEBP': 'webp'}
+
     def to_internal_value(self, data):
+        import base64
+        import binascii
+        import uuid
+        from django.core.files.base import ContentFile
+        from PIL import Image
+
+        invalid = 'تصویر معتبر JPEG، PNG یا WebP ارسال کنید.'
+        too_large = 'حداکثر حجم تصویر ۵ مگابایت است.'
         if isinstance(data, str):
-            if 'data:' in data and ';base64,' in data:
-                header, data = data.split(';base64,')
+            if data.startswith('data:'):
+                data = data.partition(';base64,')[2]
+            if len(data) > 4 * ((self.max_bytes + 2) // 3):
+                raise serializers.ValidationError(too_large)
             try:
-                import base64
-                import uuid
-                from django.core.files.base import ContentFile
-                decoded_file = base64.b64decode(data, validate=True)
-                file_name = str(uuid.uuid4())[:12] + ".png"
-                data = ContentFile(decoded_file, name=file_name)
-            except Exception:
-                raise serializers.ValidationError("فرمت تصویر نامعتبر است. فقط Base64 مجاز است.")
-        return super().to_internal_value(data)
+                data = ContentFile(base64.b64decode(data, validate=True), name='scan')
+            except (ValueError, binascii.Error):
+                raise serializers.ValidationError(invalid)
+        upload = super().to_internal_value(data)
+        if upload.size > self.max_bytes:
+            raise serializers.ValidationError(too_large)
+        try:
+            with Image.open(upload, formats=list(self.formats)) as image:
+                kind = image.format
+                if image.width * image.height > 25_000_000:
+                    raise serializers.ValidationError('تصویر نباید بیش از ۲۵ مگاپیکسل باشد.')
+                image.verify()
+            upload.seek(0)
+            with Image.open(upload) as image:
+                image.load()
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            raise serializers.ValidationError(invalid)
+        upload.seek(0)
+        upload.name = f'{uuid.uuid4().hex}.{self.formats[kind]}'
+        upload.content_type = Image.MIME[kind]
+        return upload
 
 
 import datetime
 import jdatetime
+
 
 class JalaliDateField(serializers.DateField):
     """
@@ -192,8 +210,10 @@ class JalaliDateField(serializers.DateField):
         if isinstance(data, str):
             data = data.strip()
             if not data:
-                return None
+                raise serializers.ValidationError('تاریخ الزامی است.')
             import re
+            if not re.fullmatch(r'\d{4}[-/]\d{1,2}[-/]\d{1,2}', data):
+                raise serializers.ValidationError('تاریخ نامعتبر است.')
             parts = [int(p) for p in re.split(r'[-/]', data) if p.isdigit()]
             if len(parts) == 3:
                 if parts[0] > 1700:

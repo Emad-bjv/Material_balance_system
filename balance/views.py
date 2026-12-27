@@ -262,35 +262,30 @@ class MaterialItemViewSet(AuditMixin, viewsets.ModelViewSet):
 
         return qs
 
+    @staticmethod
+    def _lock_catalog():
+        from django.db import connection
+
+        # Serialize infrequent catalog edits without merging historical duplicates.
+        if connection.vendor == 'postgresql':
+            with connection.cursor() as cursor:
+                cursor.execute('SELECT pg_advisory_xact_lock(48191, 1)')
+
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
-        data = request.data
-        name = data.get('name', '').strip() if data.get('name') else ''
-        work_category = data.get('work_category')
-        material_type = data.get('material_type', '').strip() if data.get('material_type') else ''
-        size = data.get('size', '').strip() if data.get('size') else ''
-        thickness = data.get('thickness', '').strip() if data.get('thickness') else ''
-        unit = data.get('unit', '').strip() if data.get('unit') else ''
-
-        try:
-            work_category_id = int(work_category) if work_category else None
-        except (ValueError, TypeError):
-            work_category_id = None
-
-        # Check if a material with the exact same specs already exists
-        existing = MaterialItem.objects.filter(
-            name__iexact=name,
-            work_category_id=work_category_id,
-            material_type__iexact=material_type,
-            size__iexact=size,
-            thickness__iexact=thickness,
-            unit=unit
-        ).first()
-
+        self._lock_catalog()
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        existing = serializer.matching_items(serializer.validated_data).first()
         if existing:
-            serializer = self.get_serializer(existing)
-            return Response(serializer.data, status=status.HTTP_200_OK)
+            return Response(self.get_serializer(existing).data)
+        self.perform_create(serializer)
+        return Response(serializer.data, status=201, headers=self.get_success_headers(serializer.data))
 
-        return super().create(request, *args, **kwargs)
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        self._lock_catalog()
+        return super().update(request, *args, **kwargs)
 
     def get_permissions(self):
         if self.action in ('list', 'retrieve'):
@@ -424,9 +419,6 @@ class TechnicalOfficeApprovalViewSet(AuditMixin, viewsets.ModelViewSet):
             'contractor', 'material', 'material__work_category'
         ).order_by('-created_at')
 
-        user = self.request.user
-        if getattr(user, 'role', None) == 'WAREHOUSE':
-            return qs.none()
 
         params = self.request.query_params
 
@@ -502,60 +494,65 @@ def download_balance(request):
 # ─────────────────────────────────────────────────────────────────────────────
 # ۶. دانلود گزارش موازنه کل (اکسل)
 # ─────────────────────────────────────────────────────────────────────────────
+def _queue_export(request, kind, worker):
+    import logging
+    from .models import ExportTask
+
+    task = ExportTask.objects.create(owner=request.user, task_type=kind)
+    try:
+        worker.apply_async(args=(str(task.pk), request.user.is_superuser, None),
+                           task_id=str(task.pk), retry=False)
+    except Exception:
+        logging.getLogger(__name__).exception("Could not enqueue export %s", task.pk)
+        message = 'ارسال گزارش به صف انجام نشد. دوباره تلاش کنید.'
+        # A worker may already have claimed the job when the broker timed out.
+        if ExportTask.objects.filter(pk=task.pk, status='PENDING').update(
+                status='FAILURE', error_message=message):
+            return Response({'detail': message, 'task_id': str(task.pk)}, status=503)
+        task.refresh_from_db()
+    return Response({'task_id': str(task.pk), 'status': task.status,
+                     'progress': task.progress, 'eta': task.eta})
+
+
 @api_view(['POST'])
 @throttle_classes([DownloadReportThrottle])
 @permission_classes([CanDownloadBalanceReport])
 def download_global_balance(request):
-    from .models import ExportTask
     from .tasks import generate_global_balance_excel_task
-
-    resume_from = request.data.get('resume_from') or request.query_params.get('resume_from')
-
-    # ایجاد تسک جدید در دیتابیس
-    task = ExportTask.objects.create(status='PENDING', task_type='excel', progress=0, eta=0)
-    
-    # اجرای تسک سلری به صورت غیرهمزمان با تعیین شناسه تسک همسان با شناسه دیتابیس
-    generate_global_balance_excel_task.apply_async(
-        args=(str(task.id), request.user.is_superuser, resume_from),
-        task_id=str(task.id)
-    )
-
-    return Response({
-        'task_id': str(task.id),
-        'status': task.status,
-        'progress': task.progress,
-        'eta': task.eta
-    })
+    return _queue_export(request, 'excel', generate_global_balance_excel_task)
 
 
 @api_view(['POST'])
 @throttle_classes([DownloadReportThrottle])
 @permission_classes([CanDownloadBalanceReport])
 def download_global_pdf(request):
-    from .models import ExportTask
     from .tasks import generate_global_balance_pdf_task
-
-    resume_from = request.data.get('resume_from') or request.query_params.get('resume_from')
-
-    # ایجاد تسک جدید در دیتابیس
-    task = ExportTask.objects.create(status='PENDING', task_type='pdf', progress=0, eta=0)
-    
-    # اجرای تسک سلری به صورت غیرهمزمان با تعیین شناسه تسک همسان با شناسه دیتابیس
-    generate_global_balance_pdf_task.apply_async(
-        args=(str(task.id), request.user.is_superuser, resume_from),
-        task_id=str(task.id)
-    )
-
-    return Response({
-        'task_id': str(task.id),
-        'status': task.status,
-        'progress': task.progress,
-        'eta': task.eta
-    })
+    return _queue_export(request, 'pdf', generate_global_balance_pdf_task)
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([CanDownloadBalanceReport])
+def export_file(request, task_id):
+    from django.http import FileResponse, Http404
+    from django.shortcuts import get_object_or_404
+    from .models import ExportTask
+    from .tasks import export_storage
+
+    task = get_object_or_404(ExportTask.visible_to(request.user), pk=task_id, status='SUCCESS')
+    if not task.storage_name:
+        raise Http404
+    try:
+        stream = export_storage().open(task.storage_name, 'rb')
+    except FileNotFoundError:
+        raise Http404
+    ext = 'pdf' if task.task_type == 'pdf' else 'xlsx'
+    response = FileResponse(stream, as_attachment=True, filename=f'balance-{task.pk}.{ext}')
+    response['Cache-Control'] = 'private, no-store'
+    return response
+
+
+@api_view(['GET'])
+@permission_classes([CanDownloadBalanceReport])
 def export_task_status(request, task_id):
     """
     بررسی وضعیت پیشرفت تسک تولید فایل اکسل گزارش موازنه کل در پس‌زمینه.
@@ -563,7 +560,7 @@ def export_task_status(request, task_id):
     from .models import ExportTask
     from django.shortcuts import get_object_or_404
 
-    task = get_object_or_404(ExportTask, pk=task_id)
+    task = get_object_or_404(ExportTask.visible_to(request.user), pk=task_id)
     phase = None
     if task.status in ('PENDING', 'PROCESSING'):
         if task.progress < 20:
@@ -585,37 +582,27 @@ def export_task_status(request, task_id):
 
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticated])
+@permission_classes([CanDownloadBalanceReport])
 def cancel_export_task(request, task_id):
     """
     لغو تسک تولید گزارش در پس‌زمینه و متوقف کردن فرآیند سلری.
     """
     from .models import ExportTask
     from django.shortcuts import get_object_or_404
-    from config.celery import app
-    
-    task = get_object_or_404(ExportTask, pk=task_id)
-    if task.status in ('PENDING', 'PROCESSING'):
-        # لغو تسک در Celery
-        try:
-            app.control.revoke(str(task.id), terminate=True, reply=False)
-        except Exception:
-            # حتی اگر اتصال به ورکرها برقرار نباشد، تسک را در دیتابیس لغو می‌کنیم
-            pass
-        
-        # به‌روزرسانی وضعیت در دیتابیس
-        task.status = 'FAILURE'
-        task.error_message = 'توسط کاربر لغو شد.'
-        task.progress = 0
-        task.eta = 0
-        task.save()
+    from .tasks import send_task_progress
+
+    tasks = ExportTask.visible_to(request.user)
+    task = get_object_or_404(tasks, pk=task_id)
+    if tasks.filter(pk=task_id, status__in=['PENDING', 'PROCESSING']).update(
+            status='CANCELLED', error_message='توسط کاربر لغو شد.', progress=0, eta=0):
+        send_task_progress(str(task_id), 0, status='CANCELLED')
         return Response({'status': 'CANCELLED'})
-        
+    task.refresh_from_db()
     return Response({'status': task.status})
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([CanDownloadBalanceReport])
 def active_export_tasks(request):
     """
     دریافت لیست تسک‌های فعال اخیر (برای لود مجدد در صورت رفرش صفحه فرانت‌اند).
@@ -628,7 +615,7 @@ def active_export_tasks(request):
     one_hour_ago = timezone.now() - timedelta(hours=1)
     
     # دریافت تسک‌های فعال
-    tasks = ExportTask.objects.filter(
+    tasks = ExportTask.visible_to(request.user).filter(
         status__in=('PENDING', 'PROCESSING'),
         created_at__gte=one_hour_ago
     )
@@ -641,6 +628,7 @@ def active_export_tasks(request):
             'progress': task.progress,
             'eta': task.eta,
             'type': task.task_type,
+            'is_owner': task.owner_id == request.user.pk,
             'file_url': task.file_url,
             'error_message': task.error_message,
             'created_at': task.created_at.isoformat() if task.created_at else None
@@ -689,7 +677,7 @@ def download_balance_pdf(request):
 # ─────────────────────────────────────────────────────────────────────────────
 @api_view(['GET'])
 @throttle_classes([DownloadReportThrottle])
-@permission_classes([CanDownloadBalanceReport])
+@permission_classes([CanDownloadWarehouseReport])
 def download_warehouse_inventory(request):
     return get_warehouse_inventory_excel_response(is_superuser=request.user.is_superuser)
 
@@ -765,7 +753,7 @@ def global_balance_csv(request):
 # استعلام آمارهای زنده (برای فرم‌های تاییدیه و خروج انبار)
 # ─────────────────────────────────────────────────────────────────────────────
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsTechnicalOfficeOrWarehouse])
 def live_material_inventory(request):
     """موجودی لحظه‌ای یک متریال را برمی‌گرداند"""
     material_id = request.GET.get('material_id')
@@ -776,7 +764,7 @@ def live_material_inventory(request):
     return Response(data)
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsTechnicalOfficeOrWarehouse])
 def global_material_inventory(request):
     """لیست کامل متریال‌ها به همراه موجودی را برمی‌گرداند"""
     materials = get_global_material_inventory_queryset()
@@ -804,7 +792,7 @@ def global_material_inventory(request):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsTechnicalOfficeOrWarehouse])
 def inbound_summary(request):
     """لیست گروه‌بندی‌شده متریال‌های ورودی به همراه مجموع ورودی (برای Inbound Modal)"""
     search_query = request.GET.get('search', '')
@@ -829,7 +817,7 @@ def inbound_summary(request):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsTechnicalOfficeOrWarehouse])
 def inbound_details(request):
     """جزئیات یک متریال ورودی بر اساس نام و واحد"""
     name = request.GET.get('name')
@@ -860,7 +848,7 @@ def inbound_details(request):
     return paginator.get_paginated_response(data)
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsTechnicalOfficeOrWarehouse])
 def live_contractor_material_received(request):
     """مقدار دریافتی لحظه‌ای یک پیمانکار از یک متریال را برمی‌گرداند"""
     material_id = request.GET.get('material_id')
@@ -915,7 +903,7 @@ def audit_logs_list(request):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsTechnicalOfficeOrWarehouse])
 def contractor_outbound_summary(request):
     """
     تولید دیتای خروجی انبار به تفکیک پیمانکار، کالا و مشخصات فنی (سایز، جنس، ضخامت)
@@ -925,7 +913,7 @@ def contractor_outbound_summary(request):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsTechnicalOffice])
 def technical_approval_summary(request):
     """
     تولید دیتای تاییدیه‌های دفتر فنی به تفکیک پیمانکار، متریال، سایز، جنس و ضخامت،
@@ -951,19 +939,17 @@ def global_balance_rows(request):
     status_filter = request.GET.get('status')
     return_filters = request.GET.get('return_filters') == 'true'
     
-    page = request.GET.get('page', '1')
-    page_size = request.GET.get('page_size', '10')
-    
-    try:
-        page = int(page)
-    except ValueError:
-        page = 1
-        
-    try:
-        page_size = int(page_size)
-    except ValueError:
-        page_size = 10
-        
+    from rest_framework import serializers
+
+    class PageQuery(serializers.Serializer):
+        page = serializers.IntegerField(min_value=1, default=1)
+        page_size = serializers.IntegerField(min_value=1, max_value=1000, default=10)
+
+    params = PageQuery(data=request.query_params)
+    params.is_valid(raise_exception=True)
+    page = params.validated_data['page']
+    page_size = params.validated_data['page_size']
+
     data = get_global_material_balance_rows_data(
         search=search,
         category=category,

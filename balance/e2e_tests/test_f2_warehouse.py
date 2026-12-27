@@ -76,7 +76,8 @@ class WarehouseImageDeferralTests(E2EBaseTestCase):
             quantity=Decimal('20.00'),
             date=jdatetime.date(1402, 5, 12)
         )
-        new_image = DUMMY_IMAGE_BASE64.replace("A", "B")
+        from .helpers import scanner_image
+        new_image = scanner_image(2)
         response = self.client.patch(f'/api/transactions/{txn.id}/', {"bill_of_lading_image": new_image}, format='json')
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
         txn.refresh_from_db()
@@ -92,13 +93,8 @@ class WarehouseImageDeferralTests(E2EBaseTestCase):
 
     def test_transaction_large_base64_payload(self):
         self.get_auth_headers(self.warehouse_user)
-        # A larger valid base64 string
-        base_str = DUMMY_IMAGE_BASE64.rstrip('=')
-        large_base64 = base_str * 10
-        pad = len(large_base64) % 4
-        if pad:
-            large_base64 += '=' * (4 - pad)
-        
+        from .helpers import scanner_image
+        large_base64 = scanner_image(512)
         data = {
             "transaction_type": "IN",
             "material": self.material.id,

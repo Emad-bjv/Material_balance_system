@@ -28,7 +28,7 @@ const Icons = {
 
 const ContractorsManager = () => {
   const { user } = useContext(AuthContext);
-  const isReadOnly = !user?.is_superuser;
+  const isReadOnly = !user?.is_superuser && user?.role !== 'TECHNICAL';
 
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');

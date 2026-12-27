@@ -96,7 +96,7 @@ class ExcelExportTests(E2EBaseTestCase):
         self.assertEqual(response_cancel.status_code, status.HTTP_200_OK)
         
         task = ExportTask.objects.get(id=task_id)
-        self.assertEqual(task.status, 'FAILURE')
+        self.assertEqual(task.status, 'CANCELLED')
         self.assertIn('لغو', task.error_message)
 
     def test_excel_export_unauthorized_user(self):

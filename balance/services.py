@@ -489,7 +489,7 @@ def _build_global_sheet(ws, rows, wb, task_id=None, start_row_idx=0, phase_start
                 if task_obj and task_obj.status not in ('PENDING', 'PROCESSING'):
                     raise ValueError("توسط کاربر لغو شد.")
 
-            ExportTask.objects.filter(pk=task_id).update(progress=progress_pct, eta=eta_seconds or 0)
+            ExportTask.objects.filter(pk=task_id, status='PROCESSING').update(progress=progress_pct, eta=eta_seconds or 0)
             from .tasks import send_task_progress
             send_task_progress(task_id, progress_pct, phase='در حال ساخت فایل اکسل...', eta=eta_seconds)
         
@@ -1022,14 +1022,14 @@ def generate_global_material_balance_excel(is_superuser: bool = False, task_id=N
 
     # ── فاز ۱: خواندن دیتابیس (0-20%) ──
     if task_id:
-        ExportTask.objects.filter(pk=task_id).update(progress=1, eta=0)
+        ExportTask.objects.filter(pk=task_id, status='PROCESSING').update(progress=1, eta=0)
         send_task_progress(task_id, 1, phase='در حال خواندن دیتابیس...', eta=None)
 
     rows = get_global_material_balance_rows_data()
 
     db_elapsed = time.time() - start_time
     if task_id:
-        ExportTask.objects.filter(pk=task_id).update(progress=20)
+        ExportTask.objects.filter(pk=task_id, status='PROCESSING').update(progress=20)
         total_eta = int(db_elapsed * 4)  # rough estimate: DB ~ 25% of total time
         send_task_progress(task_id, 20, phase='در حال ساخت فایل اکسل...', eta=total_eta)
 

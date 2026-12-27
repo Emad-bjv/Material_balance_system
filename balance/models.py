@@ -444,7 +444,19 @@ class ExportTask(models.Model):
         ('PROCESSING', 'در حال پردازش'),
         ('SUCCESS', 'موفق'),
         ('FAILURE', 'خطا'),
+        ('CANCELLED', 'لغو شده'),
     )
+    owner = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name='exports')
+    storage_name = models.CharField(max_length=512, blank=True, default='')
+
+    @classmethod
+    def visible_to(cls, user):
+        if not user.is_authenticated or not user.is_active:
+            return cls.objects.none()
+        if user.is_superuser:
+            return cls.objects.all()
+        return cls.objects.filter(owner=user)
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PENDING', verbose_name="وضعیت")
     task_type = models.CharField(

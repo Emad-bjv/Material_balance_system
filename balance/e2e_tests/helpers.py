@@ -15,9 +15,17 @@ except ImportError:
     CHANNELS_INSTALLED = False
     WebsocketCommunicator = None
 
-DUMMY_IMAGE_BASE64 = (
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-)
+def scanner_image(size=1):
+    import base64
+    from io import BytesIO
+    from PIL import Image
+
+    stream = BytesIO()
+    Image.new('RGB', (size, size)).save(stream, format='PNG', compress_level=0)
+    return base64.b64encode(stream.getvalue()).decode('ascii')
+
+
+DUMMY_IMAGE_BASE64 = scanner_image()
 
 class E2EBaseTestCase(APITestCase):
     def setUp(self):

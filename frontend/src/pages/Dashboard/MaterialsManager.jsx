@@ -1,3 +1,4 @@
+import MaterialEditor from './MaterialEditor';
 import React, { useState, useContext } from 'react';
 import { useToast } from '../../contexts/ToastContext';
 import { useCategories, useCreateCategory } from '../../hooks/apiHooks';
@@ -21,7 +22,7 @@ const Icons = {
 
 const MaterialsManager = () => {
   const { user } = useContext(AuthContext);
-  const isReadOnly = user?.role === 'TECHNICAL' && !user?.is_superuser;
+  const isReadOnly = !user?.is_superuser && user?.role !== 'TECHNICAL';
 
   const [catForm, setCatForm] = useState({ name: '', description: '' });
   const [page, setPage] = useState(1);
@@ -31,7 +32,6 @@ const MaterialsManager = () => {
   const createCategoryMutation = useCreateCategory();
 
   const categoriesList = catRes?.results || (Array.isArray(catRes) ? catRes : []);
-  const totalCount = catRes?.count || categoriesList.length;
 
   const handleCatSubmit = async (e) => {
     e.preventDefault();
@@ -54,7 +54,7 @@ const MaterialsManager = () => {
       {/* Header */}
       <div className="page-header animate-in">
         <div>
-          <h1 className="gradient-text">مدیریت رسته‌ها</h1>
+          <h1 className="gradient-text">مدیریت کالا و رسته‌ها</h1>
           <p>تعریف رسته‌های اصلی برای متریال‌ها</p>
         </div>
         <div className="page-header-actions" style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
@@ -62,7 +62,7 @@ const MaterialsManager = () => {
       </div>
 
       <div className="grid grid-cols-1">
-        {/* Work Categories Section */}
+        {!isReadOnly && <MaterialEditor />}
         <div className="section-panel animate-in animate-in-delay-1">
           {!isReadOnly && (
             <>
@@ -115,11 +115,11 @@ const MaterialsManager = () => {
             </table>
             )}
           </div>
-          {totalCount > 10 && (
+          {(catRes?.next || page > 1) && (
             <div style={{ display: 'flex', justifyContent: 'center', marginTop: '20px', gap: '10px' }}>
               <button className="btn btn-secondary" disabled={page === 1} onClick={() => setPage(page - 1)}>قبلی</button>
               <span style={{ padding: '8px 12px', background: 'var(--bg-card)', borderRadius: 'var(--radius-md)' }}>صفحه {toPersianDigits(page)}</span>
-              <button className="btn btn-secondary" disabled={page * 10 >= totalCount} onClick={() => setPage(page + 1)}>بعدی</button>
+              <button className="btn btn-secondary" disabled={!catRes?.next} onClick={() => setPage(page + 1)}>بعدی</button>
             </div>
           )}
         </div>

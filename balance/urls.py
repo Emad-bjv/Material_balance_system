@@ -17,6 +17,7 @@ from .views import (
     download_global_balance,
     download_global_pdf,
     export_task_status,
+    export_file,
     cancel_export_task,
     active_export_tasks,
     download_warehouse_inventory,
@@ -60,6 +61,7 @@ urlpatterns = [
     path('balance/download-global-pdf/', download_global_pdf, name='balance-download-global-pdf'),
     path('balance/export-status/<uuid:task_id>/', export_task_status, name='balance-export-status'),
     path('balance/export-status/<uuid:task_id>/cancel/', cancel_export_task, name='balance-export-cancel'),
+    path('balance/export-status/<uuid:task_id>/file/', export_file, name='export-file'),
     path('balance/active-tasks/', active_export_tasks, name='balance-active-tasks'),
 
     path('balance/download-warehouse/', download_warehouse_inventory, name='balance-download-warehouse'),

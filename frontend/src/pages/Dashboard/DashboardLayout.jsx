@@ -113,7 +113,7 @@ const DashboardLayout = () => {
   const navItems = [
     { to: '/dashboard', label: 'نمای کلی', icon: Icons.chart, end: true },
     { to: '/dashboard/contractors', label: 'پیمانکاران', icon: Icons.users },
-    { to: '/dashboard/materials', label: 'رسته‌ها', icon: Icons.box },
+    { to: '/dashboard/materials', label: 'کالا و رسته‌ها', icon: Icons.box },
     { to: '/dashboard/inventory', label: 'موجودی انبار', icon: Icons.box },
     { to: '/dashboard/approvals', label: 'تاییدیه‌ها', icon: Icons.check },
   ];

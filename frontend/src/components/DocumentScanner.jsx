@@ -1,3 +1,4 @@
+import { useToast } from '../contexts/ToastContext';
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -248,6 +249,7 @@ const STEPS = [
 
 /* ─── Main Component ─────────────────────────────────────────── */
 const DocumentScanner = ({ isOpen, onClose, onSave, title = 'اسکن سند' }) => {
+  const { showToast } = useToast();
   const [step, setStep] = useState(0);
   const [imageSrc, setImageSrc] = useState(null);
   const [imgNaturalSize, setImgNaturalSize] = useState({ w: 0, h: 0 });
@@ -289,10 +291,19 @@ const DocumentScanner = ({ isOpen, onClose, onSave, title = 'اسکن سند' })
   const handleImageSelect = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+      e.target.value = '';
+      showToast('تصویر JPEG، PNG یا WebP تا ۵ مگابایت انتخاب کنید.', 'error');
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (ev) => {
       const img = new Image();
       img.onload = () => {
+        if (img.naturalWidth * img.naturalHeight > 25000000) {
+          showToast('تصویر نباید بیش از ۲۵ مگاپیکسل باشد.', 'error');
+          return;
+        }
         setImgNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
         setImageSrc(ev.target.result);
         
@@ -302,6 +313,7 @@ const DocumentScanner = ({ isOpen, onClose, onSave, title = 'اسکن سند' })
         
         setStep(1);
       };
+      img.onerror = () => showToast('تصویر قابل خواندن نیست.', 'error');
       img.src = ev.target.result;
     };
     reader.readAsDataURL(file);
@@ -564,8 +576,8 @@ const DocumentScanner = ({ isOpen, onClose, onSave, title = 'اسکن سند' })
                   </button>
                 </div>
               </div>
-              <input ref={fileInputRef} type="file" accept="image/*" onChange={handleImageSelect} hidden />
-              <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" onChange={handleImageSelect} hidden />
+              <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={handleImageSelect} hidden />
+              <input ref={cameraInputRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={handleImageSelect} hidden />
             </div>
           )}
 

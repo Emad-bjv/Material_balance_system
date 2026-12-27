@@ -65,7 +65,7 @@ python manage.py createsuperuser
 python manage.py runserver
 ```
 
-In a second terminal, activate the same Python environment and run `celery -A config worker --pool=solo --loglevel=info` for background exports. In a third terminal, run `npm ci` and `npm run dev` in [frontend/](frontend/package.json). Open [the local dashboard](http://localhost:3500) and sign in with the account you created.
+In a second terminal, activate the same Python environment and run `celery -A config worker -Q exports,celery --pool=solo --loglevel=info` for background exports. In a third terminal, run `npm ci` and `npm run dev` in [frontend/](frontend/package.json). Open [the local dashboard](http://localhost:3500) and sign in with the account you created.
 
 ### Optional services and existing deployments
 
@@ -73,7 +73,15 @@ In a second terminal, activate the same Python environment and run `celery -A co
 - For MinIO exports, set the root credentials before running `docker compose up -d minio`. Configure a dedicated bucket and access keys, then set `MINIO_ENDPOINT=http://127.0.0.1:19000`. A blank endpoint saves exports locally.
 - For an existing installation, keep the original database URL, PostgreSQL credentials, storage bucket, volume identifiers and worksheet password. Check the mapped volumes and back up data before starting services. Point Django and Celery launchers at `config.settings`, `config.asgi:application`, `config.wsgi:application` and `celery -A config` as appropriate.
 
-### Sample data
+### Access and private exports
+
+Warehouse staff record stock movements using existing catalog items. Technical staff maintain the catalog, contractors and approvals. Both roles can read inventory and download warehouse reports. Technical staff can create and manage their own balance exports. Administrators can review all jobs and the audit log.
+
+Before upgrading, drain pending exports and stop old workers. Run `python manage.py migrate` to apply `0014_private_exports`, then restart the application and workers with the same storage configuration. Workers must consume the `exports` queue.
+
+Keep `PRIVATE_EXPORT_ROOT` (default `private_exports/`) outside publicly served paths and share it between the web and worker processes. For MinIO, use a private bucket. Block direct public access to legacy `media/exports/` and `media/temp_exports/` paths at the serving layer. The migration does not move previous files or infer their owners. Only administrators can see ownerless job records. Regenerate older reports for authenticated downloads.
+
+## Sample data
 
 **The optional seed command clears six tables** including all approvals, warehouse transactions, balances, materials, work categories and contractors. It then generates about one million records. Use it only in a disposable development database. It requires `DEBUG=True`, `ALLOW_DEMO_SEED=True` and the explicit `--confirm-reset` flag on `python manage.py seed_db`. Keep the opt-in disabled for daily use.
 

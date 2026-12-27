@@ -173,6 +173,7 @@ STATIC_URL = 'static/'
 import os
 MEDIA_URL = '/media/'
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
+PRIVATE_EXPORT_ROOT = os.environ.get('PRIVATE_EXPORT_ROOT', os.path.join(BASE_DIR, 'private_exports'))
 
 # ─── مدل کاربر سفارشی ────────────────────────────────────────────────────────
 # به Django می‌گوییم از مدل User سفارشی ما (با فیلد role) استفاده کند

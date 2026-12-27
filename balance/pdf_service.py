@@ -357,7 +357,7 @@ def generate_global_material_balance_pdf(is_superuser=False, task_id=None, resum
     merger = PdfWriter()
     
     target_task_id = resume_from if resume_from else task_id
-    chunks_dir = os.path.join(settings.MEDIA_ROOT, 'temp_exports', 'chunks', str(target_task_id))
+    chunks_dir = os.path.join(settings.PRIVATE_EXPORT_ROOT, 'chunks', str(target_task_id))
     os.makedirs(chunks_dir, exist_ok=True)
 
     try:
@@ -376,7 +376,7 @@ def generate_global_material_balance_pdf(is_superuser=False, task_id=None, resum
             if task_id:
                 progress_pct = int((chunk_end / total_rows) * 90)
                 from .models import ExportTask
-                ExportTask.objects.filter(pk=task_id).update(progress=progress_pct)
+                ExportTask.objects.filter(pk=task_id, status='PROCESSING').update(progress=progress_pct)
             
             # پشتیبانی از Resume
             if os.path.exists(chunk_path):
@@ -421,7 +421,7 @@ def generate_global_material_balance_pdf(is_superuser=False, task_id=None, resum
         # آپدیت نهایی و ساخت بافر برگشتی
         if task_id:
             from .models import ExportTask
-            ExportTask.objects.filter(pk=task_id).update(progress=95)
+            ExportTask.objects.filter(pk=task_id, status='PROCESSING').update(progress=95)
             
         output_buffer = io.BytesIO()
         merger.write(output_buffer)

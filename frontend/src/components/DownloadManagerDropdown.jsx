@@ -42,7 +42,7 @@ const Icons = {
 const DownloadManagerDropdown = () => {
   const {
     exportTasks,
-    handlePauseTask,
+    downloadFile,
     handleResumeTask,
     handleCancelTask,
     handleClearCompletedTask,
@@ -151,28 +151,18 @@ const DownloadManagerDropdown = () => {
                       
                       {/* Action buttons */}
                       <div className="task-item-actions">
-                        {/* Pause / Resume Controls (Only for heavy global tasks) */}
-                        {isGlobalReport && (task.status === 'PENDING' || task.status === 'PROCESSING') && (
-                          <button 
-                            className="task-action-btn pause" 
-                            onClick={() => handlePauseTask(task)} 
-                            title="توقف موقت"
-                          >
-                            {Icons.pause}
-                          </button>
-                        )}
-                        {isGlobalReport && task.status === 'PAUSED' && (
+                        {isGlobalReport && ['FAILURE', 'CANCELLED'].includes(task.status) && (
                           <button 
                             className="task-action-btn play" 
                             onClick={() => handleResumeTask(task)} 
-                            title="ادامه دانلود"
+                            title="شروع دوباره" aria-label="شروع دوباره"
                           >
                             {Icons.play}
                           </button>
                         )}
 
                         {/* Cancel task (for all queued/active/paused tasks) */}
-                        {(task.status === 'PENDING' || task.status === 'PROCESSING' || task.status === 'QUEUED' || task.status === 'PAUSED') && (
+                        {(task.status === 'QUEUED' || (!task.id.startsWith('local_') && ['PENDING', 'PROCESSING'].includes(task.status))) && (
                           <button 
                             className="task-action-btn cancel" 
                             onClick={() => handleCancelTask(task)} 
@@ -211,15 +201,13 @@ const DownloadManagerDropdown = () => {
                     {/* Success download button if it failed auto-trigger */}
                     {task.status === 'SUCCESS' && task.file_url && (
                       <div className="task-item-success-row">
-                        <a 
-                          href={task.file_url} 
-                          download 
+                        <button type="button" onClick={() => downloadFile(task)}
                           className="btn btn-sm btn-ghost download-link"
                           style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.75rem', padding: '0.2rem 0.5rem' }}
                         >
                           {Icons.download}
                           دریافت مستقیم فایل
-                        </a>
+                        </button>
                       </div>
                     )}
 

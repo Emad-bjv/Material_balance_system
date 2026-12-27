@@ -68,7 +68,7 @@ class IsTechnicalOffice(BaseActiveUserPermission):
 
     def has_role_permission(self, request, view):
         role = getattr(request.user, 'role', None)
-        return role == 'TECHNICAL' or request.user.groups.filter(name='TECHNICAL_GROUP').exists()
+        return role == 'TECHNICAL' or (not role and request.user.groups.filter(name='TECHNICAL_GROUP').exists())
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -91,7 +91,7 @@ class IsWarehouseKeeper(BaseActiveUserPermission):
 
     def has_role_permission(self, request, view):
         role = getattr(request.user, 'role', None)
-        return role == 'WAREHOUSE' or request.user.groups.filter(name='WAREHOUSE_GROUP').exists()
+        return role == 'WAREHOUSE' or (not role and request.user.groups.filter(name='WAREHOUSE_GROUP').exists())
 
     def has_object_role_permission(self, request, view, obj):
         """
@@ -118,8 +118,8 @@ class IsTechnicalOfficeOrWarehouse(BaseActiveUserPermission):
 
     def has_role_permission(self, request, view):
         role = getattr(request.user, 'role', None)
-        is_technical = role == 'TECHNICAL' or request.user.groups.filter(name='TECHNICAL_GROUP').exists()
-        is_warehouse = role == 'WAREHOUSE' or request.user.groups.filter(name='WAREHOUSE_GROUP').exists()
+        is_technical = role == 'TECHNICAL' or (not role and request.user.groups.filter(name='TECHNICAL_GROUP').exists())
+        is_warehouse = role == 'WAREHOUSE' or (not role and request.user.groups.filter(name='WAREHOUSE_GROUP').exists())
 
         # دفتر فنی: دسترسی کامل
         if is_technical:
@@ -145,24 +145,23 @@ class CanDownloadBalanceReport(BaseActiveUserPermission):
     """
     message = "دانلود گزارش بالانس فقط برای دفتر فنی مجاز است."
 
+    @staticmethod
+    def allowed(user):
+        return user.is_active and (
+            user.is_superuser or user.role == 'TECHNICAL'
+            or (not user.role and user.groups.filter(name='TECHNICAL_GROUP').exists())
+        )
+
     def has_role_permission(self, request, view):
-        role = getattr(request.user, 'role', None)
-        return role == 'TECHNICAL' or request.user.groups.filter(name='TECHNICAL_GROUP').exists()
+        return self.allowed(request.user)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # کلاس جدید: دسترسی دانلود لیست انبار برای انباردار
 # ─────────────────────────────────────────────────────────────────────────────
-class CanDownloadWarehouseReport(BaseActiveUserPermission):
-    """
-    دسترسی دانلود لیست تراکنش‌های انبار.
-    فقط انباردار (WAREHOUSE) و سوپریوزر مجاز هستند.
-    """
-    message = "دانلود گزارش انبار فقط برای انباردار مجاز است."
-
-    def has_role_permission(self, request, view):
-        role = getattr(request.user, 'role', None)
-        return role == 'WAREHOUSE' or request.user.groups.filter(name='WAREHOUSE_GROUP').exists()
+class CanDownloadWarehouseReport(IsTechnicalOfficeOrWarehouse):
+    """Warehouse and technical staff can download inventory, as can administrators."""
+    message = "گزارش انبار فقط برای انباردار، دفتر فنی و مدیر سیستم مجاز است."
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -177,7 +176,7 @@ class IsTechnicalReadOnlyOrAdmin(BaseActiveUserPermission):
 
     def has_role_permission(self, request, view):
         role = getattr(request.user, 'role', None)
-        is_technical = role == 'TECHNICAL' or request.user.groups.filter(name='TECHNICAL_GROUP').exists()
+        is_technical = role == 'TECHNICAL' or (not role and request.user.groups.filter(name='TECHNICAL_GROUP').exists())
         
         # دفتر فنی: فقط خواندن مجاز است
         if is_technical:
