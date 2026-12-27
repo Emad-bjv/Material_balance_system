@@ -43,6 +43,9 @@ def update_balance_on_transaction_save(sender, instance, created, **kwargs):
     به‌روزرسانی جدول پیش‌محاسبه موازنه هنگام ذخیره تراکنش خروج.
     """
     if instance.transaction_type != 'OUT':
+        if getattr(instance, '_old_key', None):
+            update_global_balance_for_key(*instance._old_key)
+        invalidate_dashboard_cache()
         return
 
     key = (

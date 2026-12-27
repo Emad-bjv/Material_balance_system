@@ -374,15 +374,10 @@ class ExportPerformanceTests(APITestCase):
             contractor=self.contractor, date=date.today()
         )
         
-        from balance.models import GlobalMaterialBalance
-        GlobalMaterialBalance.objects.create(
-            contractor=self.contractor,
-            material=self.material,
-            allowed_waste=Decimal('10'),
-            approved_work=Decimal('0'),
-            total_issued=Decimal('100'),
-            balance=Decimal('-90'),
-            balance_label='بستانکار'
+        # Exercise the actual signal path instead of inserting a second summary.
+        TechnicalOfficeApproval.objects.create(
+            contractor=self.contractor, material=self.material,
+            approved_quantity=Decimal('100'), approval_date=date.today()
         )
 
     def test_csv_endpoint_validity(self):

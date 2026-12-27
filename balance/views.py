@@ -302,6 +302,14 @@ class MaterialItemViewSet(AuditMixin, viewsets.ModelViewSet):
 # ۳. تراکنش انبار (WarehouseTransaction)
 # ─────────────────────────────────────────────────────────────────────────────
 class WarehouseTransactionViewSet(AuditMixin, viewsets.ModelViewSet):
+    def handle_exception(self, exc):
+        from django.core.exceptions import ValidationError as ModelValidationError
+        from rest_framework.exceptions import ValidationError
+
+        if isinstance(exc, ModelValidationError):
+            exc = ValidationError(getattr(exc, 'message_dict', exc.messages))
+        return super().handle_exception(exc)
+
     serializer_class = WarehouseTransactionSerializer
     pagination_class = StandardResultsSetPagination
 

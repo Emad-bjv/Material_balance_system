@@ -8,7 +8,7 @@ I built this prototype to help reviewers trace differences between warehouse rec
 
 ## How reconciliation works
 
-The [balance calculation](balance/models.py#L348-L360) rounds the waste allowance to two decimal places before subtracting it from the issued quantity. Both steps use decimal arithmetic with half-up rounding.
+The [balance calculation](balance/models.py#L355) rounds the waste allowance to two decimal places before subtracting it from the issued quantity. Both steps use decimal arithmetic with half-up rounding.
 
 ```text
 Allowed waste = approved work × waste percentage / 100
@@ -25,6 +25,12 @@ The first row leaves three units to review. The rows below use synthetic quantit
 | 102 | Pending | — | — | Awaiting approval |
 
 A missing approval leaves the balance open. Treating it as zero would incorrectly classify the entire issued quantity as surplus.
+
+## Inventory corrections
+
+When a transaction changes, the service reverses its previous effect and applies the replacement under database locks. A deletion that would leave negative stock is rejected. The [regression tests](balance/test_reconciliation.py) cover material changes, reversals, mixed blank contract fields and rounding in both Excel reports.
+
+For existing installations, back up the database and compare stored stock with receipts minus issues before deployment. Run `python manage.py rebuild_global_balance` in a maintenance window to refresh derived reports. This command does not rewrite warehouse stock or the original transactions.
 
 ## From a warehouse entry to a report
 
@@ -76,7 +82,7 @@ In a second terminal, activate the same Python environment and run `celery -A co
 Use a dedicated test Redis instance because cache tests clear its contents. Run the following from the project root.
 
 ```sh
-python manage.py test balance.tests balance.test_seed_db
+python manage.py test balance
 ```
 
 The [test guide](TEST_INFRA.md) covers cache invalidation, pagination, Excel exports and WebSocket updates. The [end-to-end suite](balance/e2e_tests/) exercises these features together.

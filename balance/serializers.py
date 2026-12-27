@@ -252,7 +252,7 @@ class WarehouseTransactionSerializer(serializers.ModelSerializer):
             if not img:
                 raise serializers.ValidationError({'bill_of_lading_image': 'برای ورود انبار تصویر بارنامه الزامی است.'})
         elif txn_type == 'OUT':
-            if not data.get('contractor') and getattr(self.instance, 'contractor_id', None) is None:
+            if not data.get('contractor', getattr(self.instance, 'contractor_id', None)):
                 raise serializers.ValidationError({'contractor': 'برای خروج انبار پیمانکار الزامی است.'})
             img = data.get('exit_document_image', getattr(self.instance, 'exit_document_image', None))
             if not img:
@@ -316,7 +316,10 @@ class TechnicalOfficeApprovalSerializer(serializers.ModelSerializer):
 
     def get_balance_note(self, obj) -> str:
         try:
-            waste = obj.approved_quantity * (obj.material.waste_percentage / 100)
+            from .models import GlobalMaterialBalance
+            waste, _ = GlobalMaterialBalance.objects.calculate_balance_components(
+                0, obj.approved_quantity, obj.material.waste_percentage
+            )
             max_allowed = obj.approved_quantity + waste
             return (
                 f"پیمانکار مجاز است حداکثر {max_allowed:.2f} "

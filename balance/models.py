@@ -152,6 +152,21 @@ class MaterialItem(models.Model):
 
 
 class WarehouseTransactionQuerySet(models.QuerySet):
+    @transaction.atomic
+    def delete(self):
+        from .services import revert_warehouse_transaction_stock
+
+        rows = list(self.select_related(None).select_for_update().order_by('pk'))
+        revert_warehouse_transaction_stock(rows)
+        # Only delete rows whose inventory effects have been reversed.
+        selected = self.model.objects.filter(pk__in=[row.pk for row in rows])
+        result = models.QuerySet.delete(selected)
+        self._result_cache = None
+        return result
+
+    delete.alters_data = True
+    delete.queryset_only = True
+
     def bulk_create(self, objs, **kwargs):
         for obj in objs:
             if hasattr(obj, 'date') and isinstance(obj.date, jdatetime.date):
@@ -227,8 +242,26 @@ class WarehouseTransaction(models.Model):
                     'quantity': f'موجودی کافی نیست! موجودی فعلی انبار: {self.material.current_stock}'
                 })
 
+    @transaction.atomic
     def save(self, *args, **kwargs):
-        is_new = self.pk is None
+        is_new = self._state.adding
+        fields = kwargs.get('update_fields')
+        if fields is not None:
+            fields = set(fields)
+            if not fields:
+                return
+            # A partial save must not apply unsaved stock changes from a stale object.
+            tracked = {'material', 'quantity', 'transaction_type', 'contractor',
+                       'contract_number', 'contract_subject'}
+            omitted = {name for name in tracked if name not in fields and name + '_id' not in fields}
+            if omitted and not is_new:
+                self.refresh_from_db(fields=omitted, from_queryset=type(self).objects.select_for_update())
+            if 'transaction_type' in fields:
+                if self.transaction_type == 'IN':
+                    fields.update({'contractor', 'contract_number', 'contract_subject', 'exit_document_image'})
+                else:
+                    fields.add('bill_of_lading_image')
+            kwargs['update_fields'] = fields
         if isinstance(self.date, jdatetime.date):
             self.date = self.date.togregorian()
         if self.contract_subject:
@@ -243,15 +276,15 @@ class WarehouseTransaction(models.Model):
             self.bill_of_lading_image = None
 
         from .services import process_warehouse_transactions
-        with transaction.atomic():
-            process_warehouse_transactions([self], is_update=not is_new)
-            super().save(*args, **kwargs)
+        process_warehouse_transactions([self], is_update=not is_new)
+        super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
         from .services import revert_warehouse_transaction_stock
         with transaction.atomic():
+            self.refresh_from_db(from_queryset=type(self).objects.select_for_update())
             revert_warehouse_transaction_stock([self])
-            super().delete(*args, **kwargs)
+            return super().delete(*args, **kwargs)
 
 
 class TechnicalOfficeApproval(models.Model):
@@ -263,7 +296,10 @@ class TechnicalOfficeApproval(models.Model):
     approval_date = models.DateField(verbose_name="تاریخ تایید", db_index=True)
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="تاریخ ثبت در سیستم")
 
+    @transaction.atomic
     def save(self, *args, **kwargs):
+        if self.contract_subject:
+            self.contract_subject = normalize_persian_text(self.contract_subject)
         if isinstance(self.approval_date, jdatetime.date):
             self.approval_date = self.approval_date.togregorian()
         super().save(*args, **kwargs)
@@ -316,35 +352,6 @@ class AuditLog(models.Model):
 
 
 class GlobalMaterialBalanceManager(models.Manager):
-    def get_balance_annotation_expressions(self):
-        """Returns ExpressionWrapper dict for allowed_waste and balance calculation using database F() expressions."""
-        from django.db.models import F, ExpressionWrapper, DecimalField, Value, Case, When
-        waste_pct_expr = F('material__waste_percentage') / Value(100.0)
-        
-        allowed_waste_calc = ExpressionWrapper(
-            F('approved_work') * waste_pct_expr,
-            output_field=DecimalField(max_digits=12, decimal_places=2)
-        )
-        allowed_waste_expr = Case(
-            When(balance__isnull=True, then=Value(0.00)),
-            default=allowed_waste_calc,
-            output_field=DecimalField(max_digits=12, decimal_places=2)
-        )
-        
-        balance_calc = ExpressionWrapper(
-            F('total_issued') - (F('approved_work') + allowed_waste_calc),
-            output_field=DecimalField(max_digits=12, decimal_places=2)
-        )
-        balance_expr = Case(
-            When(balance__isnull=True, then=Value(None)),
-            default=balance_calc,
-            output_field=DecimalField(max_digits=12, decimal_places=2)
-        )
-        return {
-            'allowed_waste': allowed_waste_expr,
-            'balance': balance_expr
-        }
-
     def calculate_balance_components(self, total_issued, approved_work, waste_percentage):
         """
         Single source of truth formula for material balance calculation:
@@ -359,38 +366,36 @@ class GlobalMaterialBalanceManager(models.Manager):
         balance = (Decimal(str(total_issued)) - (Decimal(str(approved_work)) + allowed_waste)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
         return allowed_waste, balance
 
-    def with_calculated_balances(self):
-        """Returns a QuerySet with dynamically calculated allowed_waste and balance using F() expressions."""
-        exprs = self.get_balance_annotation_expressions()
-        return self.annotate(
-            calculated_allowed_waste=exprs['allowed_waste'],
-            calculated_balance=exprs['balance']
-        )
-        
+    def calculated_fields(self, issued, approved, percentage):
+        waste, balance = self.calculate_balance_components(issued, approved, percentage)
+        if balance is None:
+            label = "در دست بررسی ⏳"
+        elif balance > 0:
+            label = "بدهکار / مازاد دریافت"
+        elif balance < 0:
+            label = "بستانکار / کسری"
+        else:
+            label = "موازنه ایده‌آل (تسویه)"
+        return dict(allowed_waste=waste, balance=balance, balance_label=label)
+
+    @transaction.atomic
     def update_balances(self, queryset=None):
-        """Bulk updates allowed_waste, balance, and balance_label using database functions."""
-        from django.db.models import Value, Case, When, CharField
-        if queryset is None:
-            queryset = self.all()
-            
-        exprs = self.get_balance_annotation_expressions()
-        
-        # Step 1: Update numeric values, preserving None/0 if balance was None
-        queryset.update(
-            allowed_waste=exprs['allowed_waste'],
-            balance=exprs['balance']
-        )
-        
-        # Step 2: Update labels based on newly computed balance
-        queryset.update(
-            balance_label=Case(
-                When(balance__isnull=True, then=Value('در دست بررسی ⏳')),
-                When(balance__gt=0, then=Value('بدهکار / مازاد دریافت')),
-                When(balance__lt=0, then=Value('بستانکار / کسری')),
-                default=Value('تسویه'),
-                output_field=CharField()
-            )
-        )
+        rows = self.all() if queryset is None else queryset
+        rows = rows.select_related('material').order_by('pk')
+        # Read related percentages separately from the write, in bounded batches.
+        last_pk = 0
+        while True:
+            batch = list(rows.filter(pk__gt=last_pk)[:500])
+            if not batch:
+                break
+            for row in batch:
+                approved = row.approved_work if row.balance is not None else None
+                fields = self.calculated_fields(row.total_issued, approved, row.material.waste_percentage)
+                for name, value in fields.items():
+                    setattr(row, name, value)
+            self.bulk_update(batch, ['allowed_waste', 'balance', 'balance_label'])
+            last_pk = batch[-1].pk
+
 
 class GlobalMaterialBalance(models.Model):
     """
@@ -411,7 +416,7 @@ class GlobalMaterialBalance(models.Model):
 
     def update_balance(self):
         """Update balance for a single instance using the manager's logic."""
-        GlobalMaterialBalance.objects.filter(pk=self.pk).update_balances()
+        GlobalMaterialBalance.objects.update_balances(GlobalMaterialBalance.objects.filter(pk=self.pk))
         self.refresh_from_db()
 
     class Meta:
