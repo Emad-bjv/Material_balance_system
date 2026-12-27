@@ -44,9 +44,9 @@ const Login = () => {
         <div className="brand-shape brand-shape-6"></div>
 
         <div className="login-brand-content">
-          <div className="login-brand-logo">جهان‌پارس</div>
+          <div className="login-brand-logo">موازنهٔ مواد</div>
           <p className="login-brand-subtitle">
-            سیستم یکپارچه موازنه متریال کارگاه
+            کنترل تحویل انبار و تأیید کارکرد پیمانکاران
           </p>
 
           <div className="login-brand-features">

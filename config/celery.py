@@ -2,9 +2,9 @@ import os
 from celery import Celery
 
 # Set default Django settings module for 'celery' program.
-os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'jahanpars.settings')
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
 
-app = Celery('jahanpars')
+app = Celery('material_balance')
 
 # Using a string here means the worker doesn't have to serialize
 # the configuration object to child processes.

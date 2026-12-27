@@ -31,6 +31,9 @@ prof_stats
 
 # Generated data and local scratch files
 *.bak
+*.sqlite3.bak
+*.pkl
+/.agent/
 *.log
 /media/
 /temp_dashboard.txt
@@ -39,3 +42,17 @@ prof_stats
 
 # Local AI development tooling
 .agents/
+
+# Local work notes and design drafts
+/AI_ENGINEERING_LOOP_PROMPTS.md
+/Designing Material Balance Models.md
+/IDEA.md
+/MBS-Problems2.md
+/MBS-problems.md
+/PROJECT.md
+/SERVER_SETUP.md
+/TEST_READY.md
+/UI_REFRESH_IMPLEMENTATION.md
+/analysis_results.md
+/task.md
+/walkthrough.md

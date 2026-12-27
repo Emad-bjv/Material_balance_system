@@ -1,5 +1,5 @@
 """
-services.py - لایه منطق کسب‌وکار برای سیستم موازنه متریال جهانپارس
+services.py - لایه منطق کسب‌وکار برای سیستم موازنه متریال
 =======================================================================
 این فایل مسئول پردازش داده‌ها، اجرای فرمول‌های موازنه و تولید خروجی اکسل است.
 ساختار خروجی:
@@ -255,7 +255,7 @@ def _build_contractor_sheet(ws, contractor, rows):
     title_cell = ws.cell(row=1, column=1)
     _apply_header_style(
         title_cell,
-        "گزارش موازنه متریال - شرکت جهانپارس",
+        "گزارش موازنه متریال",
         font_size=16,
         bg_color=COLOR_HEADER_BG,
     )
@@ -443,7 +443,7 @@ def _build_global_sheet(ws, rows, wb, task_id=None, start_row_idx=0, phase_start
     ws.right_to_left()
     
     if start_row_idx == 0:
-        ws.merge_range('A1:P1', "گزارش موازنه متریال کل - شرکت جهانپارس", title_fmt)
+        ws.merge_range('A1:P1', "گزارش موازنه متریال کل", title_fmt)
         ws.merge_range('A2:P2', "موازنه = کل تحویلی − (کار تاییدشده + پرتی مجاز) | سبز: مازاد | قرمز: کسری | زرد: ایده‌آل", info_fmt)
         ws.write(2, 0, "تاریخ گزارش :", label_fmt)
         ws.write(2, 1, str(jdatetime.date.today()), val_fmt)
@@ -598,7 +598,7 @@ def generate_material_balance_excel(
         c.alignment = _rtl_alignment(horizontal='center')
         if not is_superuser:
             ws.protection.sheet = True
-            ws.protection.password = getattr(settings, 'EXCEL_SHEET_PASSWORD', 'default_password')
+            ws.protection.password = settings.EXCEL_SHEET_PASSWORD
         output = io.BytesIO()
         wb.save(output)
         return output.getvalue()
@@ -657,7 +657,7 @@ def generate_material_balance_excel(
         
         if not is_superuser:
             ws.protection.sheet = True
-            ws.protection.password = getattr(settings, 'EXCEL_SHEET_PASSWORD', 'default_password')
+            ws.protection.password = settings.EXCEL_SHEET_PASSWORD
 
     output = io.BytesIO()
     wb.save(output)
@@ -1259,7 +1259,7 @@ def generate_warehouse_inventory_excel(is_superuser: bool = False) -> bytes:
 
     TOTAL_COLS = 14
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=TOTAL_COLS)
-    _apply_header_style(ws.cell(1, 1), "لیست تراکنش‌های انبار - شرکت جهانپارس", font_size=16)
+    _apply_header_style(ws.cell(1, 1), "لیست تراکنش‌های انبار", font_size=16)
     ws.row_dimensions[1].height = 38
 
     ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=TOTAL_COLS)
@@ -1312,7 +1312,7 @@ def generate_warehouse_inventory_excel(is_superuser: bool = False) -> bytes:
 
     if not is_superuser:
         ws.protection.sheet = True
-        ws.protection.password = getattr(settings, 'EXCEL_SHEET_PASSWORD', 'default_password')
+        ws.protection.password = settings.EXCEL_SHEET_PASSWORD
 
     output = io.BytesIO()
     wb.save(output)
@@ -1346,7 +1346,7 @@ def generate_contractors_list_excel(is_superuser: bool = False) -> bytes:
 
     TOTAL_COLS = 3
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=TOTAL_COLS)
-    _apply_header_style(ws.cell(1, 1), "لیست پیمانکاران - شرکت جهانپارس", font_size=16)
+    _apply_header_style(ws.cell(1, 1), "لیست پیمانکاران", font_size=16)
     ws.row_dimensions[1].height = 38
 
     ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=TOTAL_COLS)
@@ -1384,7 +1384,7 @@ def generate_contractors_list_excel(is_superuser: bool = False) -> bytes:
 
     if not is_superuser:
         ws.protection.sheet = True
-        ws.protection.password = getattr(settings, 'EXCEL_SHEET_PASSWORD', 'default_password')
+        ws.protection.password = settings.EXCEL_SHEET_PASSWORD
 
     output = io.BytesIO()
     wb.save(output)
@@ -1419,7 +1419,7 @@ def generate_approvals_list_excel(is_superuser: bool = False) -> bytes:
 
     TOTAL_COLS = 12
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=TOTAL_COLS)
-    _apply_header_style(ws.cell(1, 1), "لیست تاییدیه‌های دفتر فنی - شرکت جهانپارس", font_size=16)
+    _apply_header_style(ws.cell(1, 1), "لیست تاییدیه‌های دفتر فنی", font_size=16)
     ws.row_dimensions[1].height = 38
 
     ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=TOTAL_COLS)
@@ -1466,7 +1466,7 @@ def generate_approvals_list_excel(is_superuser: bool = False) -> bytes:
 
     if not is_superuser:
         ws.protection.sheet = True
-        ws.protection.password = getattr(settings, 'EXCEL_SHEET_PASSWORD', 'default_password')
+        ws.protection.password = settings.EXCEL_SHEET_PASSWORD
 
     output = io.BytesIO()
     wb.save(output)

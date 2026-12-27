@@ -81,7 +81,7 @@ def get_balance_pdf_response(contractor_ids=None, material_ids=None, from_date=N
     # ─── هدر گزارش ────────────────────────────────────────────────────────────
     current_date = jdatetime.datetime.now().strftime('%Y/%m/%d %H:%M')
     
-    elements.append(Paragraph(persian_text("گزارش رسمی موازنه متریال پروژه جهان‌پارس"), title_style))
+    elements.append(Paragraph(persian_text("گزارش رسمی موازنه متریال"), title_style))
     elements.append(Paragraph(persian_text(f"تاریخ تهیه گزارش: {current_date}"), header_style))
 
     if from_date or to_date:
@@ -244,7 +244,7 @@ def get_balance_pdf_response(contractor_ids=None, material_ids=None, from_date=N
     buffer.seek(0)
     
     response = HttpResponse(buffer, content_type='application/pdf')
-    response['Content-Disposition'] = 'attachment; filename="jahanpars_balance_report.pdf"'
+    response['Content-Disposition'] = 'attachment; filename="material_balance_report.pdf"'
     return response
 
 
@@ -260,8 +260,8 @@ def generate_global_material_balance_pdf(is_superuser=False, task_id=None, resum
     import os
     import time
     from django.conf import settings
-    from pypdf import PdfWriter
     import shutil
+    from pypdf import PdfWriter
     
     register_fonts()
     
@@ -389,7 +389,7 @@ def generate_global_material_balance_pdf(is_superuser=False, task_id=None, resum
             # اضافه کردن هدر فقط برای فایل اول
             if chunk_idx == 0:
                 current_date = jdatetime.datetime.now().strftime('%Y/%m/%d %H:%M')
-                elements.append(Paragraph(persian_text("گزارش رسمی موازنه متریال کل پروژه جهان‌پارس"), title_style))
+                elements.append(Paragraph(persian_text("گزارش رسمی موازنه متریال کل"), title_style))
                 elements.append(Paragraph(persian_text(f"تاریخ تهیه گزارش: {current_date}"), header_style))
                 elements.append(Spacer(1, 20))
 

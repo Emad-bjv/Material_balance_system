@@ -29,7 +29,7 @@ class E2EBaseTestCase(APITestCase):
         self.tech_user = User.objects.create_user(
             username="tech_admin",
             password="adminpassword123",
-            email="tech@jahanpars.com"
+            email="tech@example.com"
         )
         self.tech_user.role = "TECHNICAL"
         self.tech_user.save()
@@ -37,7 +37,7 @@ class E2EBaseTestCase(APITestCase):
         self.warehouse_user = User.objects.create_user(
             username="warehouse_keeper",
             password="keeperpassword123",
-            email="warehouse@jahanpars.com"
+            email="warehouse@example.com"
         )
         self.warehouse_user.role = "WAREHOUSE"
         self.warehouse_user.save()
@@ -45,7 +45,7 @@ class E2EBaseTestCase(APITestCase):
         self.superuser = User.objects.create_superuser(
             username="system_admin",
             password="superpassword123",
-            email="admin@jahanpars.com"
+            email="admin@example.com"
         )
         self.superuser.role = "TECHNICAL"
         self.superuser.save()

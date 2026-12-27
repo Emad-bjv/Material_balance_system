@@ -1,6 +1,6 @@
 """
-URL configuration for jahanpars project.
-پیکربندی مسیرهای اصلی پروژه جهانپارس
+URL configuration for the material balance project.
+پیکربندی مسیرهای اصلی پروژه
 """
 from django.contrib import admin
 from django.urls import path, include

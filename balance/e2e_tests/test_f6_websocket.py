@@ -4,7 +4,7 @@ from balance.e2e_tests.helpers import CHANNELS_INSTALLED, WebsocketCommunicator
 from balance.models import ExportTask
 
 if CHANNELS_INSTALLED:
-    from jahanpars.asgi import application
+    from config.asgi import application
 else:
     application = None
 
@@ -14,7 +14,7 @@ class WebSocketE2ETests(TransactionTestCase):
         from django.contrib.auth import get_user_model
         from rest_framework_simplejwt.tokens import AccessToken
         User = get_user_model()
-        self.user = User.objects.create_user(username='ws_test_user', password='ws_password', email='ws@jahanpars.com')
+        self.user = User.objects.create_user(username='ws_test_user', password='ws_password', email='ws@example.com')
         token = AccessToken.for_user(self.user)
         self.token_str = str(token)
 

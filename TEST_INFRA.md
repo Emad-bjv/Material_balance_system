@@ -11,7 +11,7 @@ The suite exercises HTTP endpoints and WebSocket handlers with Django, Django RE
 ### Key Principles:
 1. **Opaque-Box Testing**: Testing is conducted primarily through Django and Django REST Framework (DRF) test clients or WebSocket communicators, querying the system exactly as a front-end client or external client would.
 2. **Behavior Verification**: Tests assert functional and non-functional behavior (e.g. caching hit rates, query efficiency, pagination schema adherence, socket frames) rather than internal mock-heavy implementations.
-3. **No Cheating**: Test asserts must verify real state transitions, authentic database query counts, actual Redis cache invalidation, and true file generation. No hardcoded or dummy returns are permitted.
+3. **Database and cache assertions**: Test asserts must verify real state transitions, authentic database query counts, actual Redis cache invalidation, and true file generation. No hardcoded or dummy returns are permitted.
 4. **Performance Safety**: Regression checks are integrated into the test suite to guard against query regressions (N+1 queries), unnecessary data transfers (large base64 image field payloads), and thread-blocking file generation.
 
 ---

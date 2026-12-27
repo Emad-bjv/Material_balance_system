@@ -3,7 +3,8 @@ import uuid
 import jdatetime
 from decimal import Decimal
 
-from django.core.management.base import BaseCommand
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.contrib.auth import get_user_model
 
@@ -167,11 +168,24 @@ CONTRACT_SUBJECTS = [
 ]
 
 class Command(BaseCommand):
-    help = 'Massive Database Seeding with 1 Million highly realistic records'
+    help = "Replace balance data with one million sample records in a disposable development database."
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--confirm-reset", action="store_true",
+            help="Delete approvals, transactions, balances, materials, categories and contractors.",
+        )
 
     def handle(self, *args, **kwargs):
-        self.stdout.write(self.style.WARNING("Starting fresh database seeding (1M records)..."))
-        
+        if not settings.DEBUG or not settings.ALLOW_DEMO_SEED:
+            raise CommandError("Requires DEBUG=True and ALLOW_DEMO_SEED=True in a disposable environment.")
+        if not kwargs.get("confirm_reset"):
+            raise CommandError("This will delete existing balance data. Pass --confirm-reset to proceed.")
+        self.seed()
+
+    def seed(self):
+        self.stdout.write(self.style.WARNING("Replacing balance data with one million sample records."))
+
         # Configuration
         BATCH_SIZE = 10000
         NUM_IN_TRANSACTIONS = 450000
@@ -306,7 +320,7 @@ class Command(BaseCommand):
             material_out_totals[mat_id] += qty
 
             contractor = random.choice(contractors)
-            contract_num = f"JP-CON-{random.randint(1001, 1050)}"
+            contract_num = f"DEMO-CON-{random.randint(1001, 1050)}"
             contract_subj = random.choice(CONTRACT_SUBJECTS)
             tx_date = random_date()
 

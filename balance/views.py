@@ -1,5 +1,5 @@
 """
-views.py - ویوهای DRF برای سیستم بالانس متریال جهانپارس
+views.py - ویوهای DRF برای سیستم بالانس متریال
 =========================================================
 """
 
@@ -584,7 +584,7 @@ def cancel_export_task(request, task_id):
     """
     from .models import ExportTask
     from django.shortcuts import get_object_or_404
-    from jahanpars.celery import app
+    from config.celery import app
     
     task = get_object_or_404(ExportTask, pk=task_id)
     if task.status in ('PENDING', 'PROCESSING'):
