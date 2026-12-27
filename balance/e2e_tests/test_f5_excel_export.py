@@ -44,6 +44,24 @@ class ExcelExportTests(E2EBaseTestCase):
         self.assertEqual(task.status, 'SUCCESS')
         self.assertIsNotNone(task.file_url)
 
+    def test_global_excel_protection_follows_request_user(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from balance.tasks import generate_global_balance_excel_task
+
+        for user in (self.tech_user, self.superuser):
+            with self.subTest(is_superuser=user.is_superuser):
+                self.get_auth_headers(user)
+                with patch.object(generate_global_balance_excel_task, "apply_async") as enqueue:
+                    response = self.client.post('/api/balance/download-global/')
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                enqueue.assert_called_once()
+                with patch('balance.tasks._save_export_file', return_value='/exports/test.xlsx') as save:
+                    generate_global_balance_excel_task.run(*enqueue.call_args.kwargs['args'])
+                save.assert_called_once()
+                sheet = load_workbook(BytesIO(save.call_args.args[1])).active
+                self.assertEqual(sheet.protection.sheet, not user.is_superuser)
+
     def test_excel_export_progress_updates(self):
         self.get_auth_headers(self.tech_user)
         response = self.client.post('/api/balance/download-global/')

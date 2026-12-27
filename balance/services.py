@@ -1098,7 +1098,9 @@ def generate_global_material_balance_excel(is_superuser: bool = False, task_id=N
     output = io.BytesIO()
     wb = xlsxwriter.Workbook(output, {'constant_memory': True})
     ws = wb.add_worksheet("موازنه کل")
-    
+    if not is_superuser:
+        ws.protect(settings.EXCEL_SHEET_PASSWORD)
+
     if not rows:
         error_format = wb.add_format({'font_name': 'Calibri', 'font_size': 12, 'bold': True, 'font_color': '#9C0006'})
         ws.write(0, 0, "هیچ داده‌ای برای گزارش‌گیری وجود ندارد.", error_format)

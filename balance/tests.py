@@ -393,6 +393,27 @@ class ExportPerformanceTests(APITestCase):
         lines = content.strip().split('\n')
         self.assertEqual(len(lines), 2)  # Header + 1 row
 
+    def test_global_excel_protection_by_role(self):
+        from openpyxl.utils.protection import hash_password
+
+        with self.settings(EXCEL_SHEET_PASSWORD="test-sheet-key"):
+            for is_superuser in (False, True):
+                with self.subTest(is_superuser=is_superuser):
+                    data = generate_global_material_balance_excel(is_superuser=is_superuser)
+                    sheet = openpyxl.load_workbook(io.BytesIO(data)).active
+                    self.assertEqual(sheet["K7"].value, 100)
+                    self.assertEqual(sheet.protection.sheet, not is_superuser)
+                    if not is_superuser:
+                        self.assertEqual(sheet.protection.password, hash_password("test-sheet-key"))
+
+    @patch('balance.services.get_global_material_balance_rows_data', return_value=[])
+    def test_empty_global_excel_protection_by_role(self, mock_rows):
+        for is_superuser in (False, True):
+            with self.subTest(is_superuser=is_superuser):
+                data = generate_global_material_balance_excel(is_superuser=is_superuser)
+                sheet = openpyxl.load_workbook(io.BytesIO(data)).active
+                self.assertEqual(sheet.protection.sheet, not is_superuser)
+
     def test_excel_write_only_validity(self):
         wb_bytes = generate_global_material_balance_excel()
         wb = openpyxl.load_workbook(io.BytesIO(wb_bytes))
