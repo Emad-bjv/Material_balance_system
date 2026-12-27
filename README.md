@@ -1,14 +1,21 @@
 # Material Balance System
 
-An industrial materials reconciliation system for comparing warehouse issues with work approved by the technical office. It groups records by contractor, contract and material so reviewers can trace discrepancies back to the work that generated them.
+A warehouse issues 108 units of material to a contractor. The technical office approves 100 units of work, with 5% allowed for waste. **How much of the delivery is still unaccounted for?**
 
-**Project status** · Prototype under development
+I built this prototype to help reviewers trace differences between warehouse records and approved work. They can drill down by contractor, contract and material, then export a Persian Excel report for review.
+
+**Stack** · Python, Django REST Framework, React, PostgreSQL, Celery, Redis and Django Channels
 
 ## How reconciliation works
 
-The system calculates the permitted waste from the approved quantity, then subtracts both quantities from the total issued. It rounds the waste allowance and final balance to two decimal places using decimal arithmetic.
+The [balance calculation](balance/models.py#L348-L360) rounds the waste allowance to two decimal places before subtracting it from the issued quantity. Both steps use decimal arithmetic with half-up rounding.
 
-For example, 100 units of approved work with a 5% allowance account for 105 issued units. The same rule produces four distinct review outcomes.
+```text
+Allowed waste = approved work × waste percentage / 100
+Balance       = issued quantity − approved work − allowed waste
+```
+
+The first row leaves three units to review. The rows below use synthetic quantities and a 5% waste allowance.
 
 | Issued | Approved | Allowed waste | Balance | Review outcome |
 | ---: | ---: | ---: | ---: | :--- |
@@ -19,16 +26,21 @@ For example, 100 units of approved work with a 5% allowance account for 105 issu
 
 A missing approval leaves the balance open. Treating it as zero would incorrectly classify the entire issued quantity as surplus.
 
-## Code guide
+## From a warehouse entry to a report
 
-| Component | Responsibility |
-| --- | --- |
-| [Balance models](balance/models.py) | Quantity calculations, rounding and stored balances |
-| [Reporting services](balance/services.py) | Contractor reports and consolidated right-to-left Excel workbooks |
-| [Text utilities](balance/utils.py) | Normalize Arabic and Persian character variants for matching |
-| [Background tasks](balance/tasks.py) | Asynchronous processing with Celery |
-| [End-to-end tests](balance/e2e_tests/) | Cross-component verification scenarios |
+1. [Text normalization](balance/utils.py) standardizes Persian and Arabic letter variants and whitespace. For example, `كابل   مسي` becomes `کابل مسی`.
+2. [Django signal handlers](balance/signals.py) react to changes in transactions and approvals. The [reporting service](balance/services.py) updates the corresponding balance and builds right-to-left Excel workbooks.
+3. The [React balance table](frontend/src/components/GlobalBalanceTable.jsx) displays the results. For background exports, [Celery tasks](balance/tasks.py) send progress through a [WebSocket consumer](balance/consumers.py). The [download manager](frontend/src/contexts/DownloadContext.jsx) can fall back to polling.
 
-## Architecture
+## Verify the implementation
 
-Django and Django REST Framework expose the application logic. PostgreSQL stores project records, Redis supports background processing, and Celery handles work outside the request cycle. The reporting layer uses openpyxl to build spreadsheets for Persian-language review.
+With Python dependencies from [requirements.txt](requirements.txt) installed in an isolated environment, configure local test settings using [.env.example](.env.example). Run these commands from the repository root.
+
+```sh
+python manage.py test balance.tests.NormalizerTests
+python manage.py test balance.tests.BalanceMathTests
+```
+
+The [test guide](TEST_INFRA.md) covers cache invalidation, pagination, Excel exports and WebSocket updates. The [end-to-end suite](balance/e2e_tests/) exercises these features together and requires local services such as Redis.
+
+For the [web client](frontend/package.json), run `npm ci` followed by `npm run dev` inside `frontend/`. The [Docker Compose file](docker-compose.yml) defines PostgreSQL, Redis and MinIO for local development.

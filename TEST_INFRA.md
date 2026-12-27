@@ -1,12 +1,12 @@
-# TEST_INFRA.md — Jahan Pars E2E Testing Suite Index
+# Material Balance System test guide
 
-This document serves as the index and specifications guide for the comprehensive, requirement-driven, opaque-box End-to-End (E2E) testing suite for the Jahan Pars Optimization Project.
+Use this guide to find a test scenario by feature or workflow. The numbered items describe expected behavior. Run the corresponding tests to check the current implementation.
 
 ---
 
-## 1. Test Philosophy & Methodology
+## 1. Test approach
 
-The core testing philosophy of the Jahan Pars Optimization project is **genuine, opaque-box validation**. The test suite is designed to interface with the system via its external API endpoints and WebSocket protocol handlers to verify performance, data consistency, caching efficiency, and scalability guarantees.
+The suite exercises HTTP endpoints and WebSocket handlers with Django, Django REST Framework and Channels test clients. It checks response data, database queries, cache behavior and generated files.
 
 ### Key Principles:
 1. **Opaque-Box Testing**: Testing is conducted primarily through Django and Django REST Framework (DRF) test clients or WebSocket communicators, querying the system exactly as a front-end client or external client would.
@@ -18,7 +18,7 @@ The core testing philosophy of the Jahan Pars Optimization project is **genuine,
 
 ## 2. Feature Inventory
 
-The Jahan Pars system optimization concentrates on six core backend and communication features:
+The suite covers six core backend and communication features:
 
 | Feature ID | Feature Name | Description | Target DRF Endpoints / Protocols |
 |---|---|---|---|
@@ -59,7 +59,7 @@ balance/e2e_tests/
 
 ## 4. Real-World Application Scenarios (Tier 4)
 
-Tier 4 tests consist of at least six pipeline scenarios simulating realistic day-to-day operations at Jahan Pars:
+Tier 4 tests consist of at least six pipeline scenarios simulating realistic day-to-day operations in an industrial warehouse:
 
 ### Scenario 1: Contractor Onboarding, Materials Procurement, and First Inventory Dispatch
 * **Goal**: Validate the complete workflow of introducing a new contractor, assigning work category materials, recording inventory inbound, executing an outbound dispatch, and verifying dashboard chart updates.
