@@ -1,12 +1,173 @@
 # Material Balance System
 
-A warehouse issues 108 units of material to a contractor. The technical office approves 100 units of work, with 5% allowed for waste. **How much of the delivery is still unaccounted for?**
+**English** · [فارسی](README.fa.md)　 |　 [Gallery](docs/gallery.md) · [Architecture & code](docs/architecture.md) · [Setup](#run-locally) · [Tests](#verify-the-implementation)
 
-I built this prototype to help reviewers trace differences between warehouse records and approved work. They can drill down by contractor, contract and material, then export a Persian Excel report for review.
+Reconcile warehouse issues with approved contractor work, investigate material variances and export Persian Excel reports.
 
-**Stack** · Python, Django REST Framework, React, PostgreSQL, Celery, Redis and Django Channels
+![Django](https://img.shields.io/badge/Django-11563D?style=flat&logo=django&logoColor=white) ![React](https://img.shields.io/badge/React-17526A?style=flat&logo=react&logoColor=white) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-335E84?style=flat&logo=postgresql&logoColor=white) ![Redis](https://img.shields.io/badge/Redis-AD302A?style=flat&logo=redis&logoColor=white) ![Celery](https://img.shields.io/badge/Celery-417327?style=flat&logo=celery&logoColor=white) ![Python](https://img.shields.io/badge/Python-326898?style=flat&logo=python&logoColor=white)
+
+**Tour** · Full application running locally with a sample SQLite database.
+
+## From receipt to report
+
+### 01 · Where did the cable go?
+
+![Warehouse reconciliation](docs/images/home.png)
+
+A storekeeper receives 200 m of copper cable. The contractor takes 108 m. Two different questions follow. How much cable is still in the warehouse, and how much of the delivery is covered by approved work?
+
+### 02 · Record the handover
+
+![Record the handover](docs/images/warehouse.png)
+
+The ledger stores a receipt and an issue. The issue ties the cable to the contractor and contract C-100. Editing that movement can affect both stock and the contractor report.
+
+<details>
+<summary>Correct a posted issue</summary>
+
+An edit must undo the old movement before applying the new quantity. Moving an issue to another item touches two stock records. The [transaction model](balance/models.py) uses database locks. In [test_invalid_move_rolls_back](balance/test_reconciliation.py), an invalid move must leave the original issue intact. The local SQLite example demonstrates arithmetic. Evaluate concurrent writes on PostgreSQL.
+
+</details>
+
+### 03 · Check the physical stock
+
+![Check the physical stock](docs/images/inventory.png)
+
+Read the last row. The warehouse holds **92 m** after the issue. An approval changes the reconciliation figure while leaving this physical count alone.
+
+### 04 · Identify the counterparty
+
+![Identify the counterparty](docs/images/contractors.png)
+
+Each of the six sample contractors has one issue. A contractor can work on multiple contracts, so the reconciliation key also includes material, contract number and subject.
+
+### 05 · Prioritize exceptions
+
+![Prioritize exceptions](docs/images/balance.png)
+
+Compare the rows for copper pipe and copper cable. The pipe still needs approval. The cable already has a positive variance. A reviewer can filter these two queues independently.
+
+<details>
+<summary>What if approval is withdrawn?</summary>
+
+[Signal handlers](balance/signals.py) call the [balance service](balance/services.py) after a change. An absent approval represents an unanswered question. Treating it as approved work of zero would turn every issued metre into an apparent surplus. See `test_approval_removed_returns_to_pending` in the [suite](balance/test_reconciliation.py).
+
+</details>
+
+### 06 · Trace the three metres
+
+![Trace the three metres](docs/images/detail.png)
+
+Expand row 5. The office approved 100 m. Five percent of **approved work** gives 5 m of permitted waste. That accounts for 105 m and leaves **3 m** for review. The generated Excel row for C-100 contains the same figures.
+
+### 07 · Deliver the workbook
+
+![Deliver the workbook](docs/images/ready.png)
+
+The download manager now lists a completed job. The worker writes the workbook to private storage. The application checks access when the user requests the file.
+
+<details>
+<summary>Queue, progress and ownership</summary>
+
+[The view](balance/views.py) creates an ExportTask with an owner before it enqueues the job. [The worker](balance/tasks.py) writes a private file and updates the job. If the final status update fails to claim the result, the worker cleans up the unused file. [DownloadContext](frontend/src/contexts/DownloadContext.jsx) can poll for progress if the socket drops. Use the same private storage for both processes.
+
+</details>
+
+## Architecture & technology
+
+```mermaid
+flowchart LR
+  W[Warehouse] --> D[Django REST]
+  O[Technical office] --> D
+  D --> S[Signals and services]
+  S --> B[(Balances)]
+  B --> R[React table via REST]
+  D --> Q[Redis queue]
+  Q --> C[Celery]
+  C --> P[Private workbook]
+  C --> H[Channels]
+  H --> R
+```
+
+| Layer | Responsibility | Source |
+|---|---|---|
+| **React · TanStack Query** | Fetch paginated rows by filter | [`frontend/src/hooks/apiHooks.js`](frontend/src/hooks/apiHooks.js) |
+| **Django REST** | Authorize reports and submit jobs | [`balance/views.py`](balance/views.py) |
+| **Django ORM** | Track inventory changes and decimal balances | [`balance/models.py`](balance/models.py) |
+| **Redis · Celery** | Queue private report jobs | [`balance/tasks.py`](balance/tasks.py) |
+| **Channels** | Send progress to the download manager | [`balance/consumers.py`](balance/consumers.py) |
+| **openpyxl** | Write right-to-left worksheets | [`balance/services.py`](balance/services.py) |
+
+<details>
+<summary>Data model · selected relationships</summary>
+
+```mermaid
+erDiagram
+  MATERIALITEM ||--o{ WAREHOUSETRANSACTION : moves
+  CONTRACTOR o|--o{ WAREHOUSETRANSACTION : receives
+  CONTRACTOR ||--o{ TECHNICALOFFICEAPPROVAL : claims
+  MATERIALITEM ||--o{ TECHNICALOFFICEAPPROVAL : measures
+  USER o|--o{ EXPORTTASK : requests
+```
+
+</details>
+
+<details>
+<summary>API routes and captured data</summary>
+
+```text
+GET /api/balance/global-rows/?search=کابل%20مسی&page_size=10
+```
+
+Selected fields from the first search result in the authenticated response (HTTP 200).
+
+```json
+{
+  "contract_number": "C-100",
+  "total_issued": 108.0,
+  "approved_work": 100.0,
+  "waste_pct": 5.0,
+  "allowed_waste": 5.0,
+  "balance": 3.0
+}
+```
+
+</details>
+
+<details>
+<summary>Repository map</summary>
+
+```text
+balance/
+  models.py      Stock and reconciliation
+  signals.py     Change handlers
+  services.py    Aggregation and workbooks
+  tasks.py       Background jobs
+config/          Django and Celery settings
+frontend/src/    Dashboard and warehouse portal
+```
+
+</details>
+
+<details>
+<summary>Python · decimal rounding</summary>
+
+
+```python
+from decimal import Decimal, ROUND_HALF_UP
+if approved_work is None:
+    return Decimal('0.00'), None
+waste_pct = Decimal(str(waste_percentage or '0.00')) / Decimal('100')
+allowed_waste = (Decimal(str(approved_work)) * waste_pct).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+balance = (Decimal(str(total_issued)) - (Decimal(str(approved_work)) + allowed_waste)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+return allowed_waste, balance
+```
+
+</details>
 
 ## How reconciliation works
+
+This prototype flags differences for review. A surplus alone does not establish why material remains unaccounted for.
 
 The [balance calculation](balance/models.py#L355) rounds the waste allowance to two decimal places before subtracting it from the issued quantity. Both steps use decimal arithmetic with half-up rounding.
 
